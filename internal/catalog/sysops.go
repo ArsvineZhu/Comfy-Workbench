@@ -137,6 +137,7 @@ func withOptDur[Out any](raw string, fn func(*time.Duration) (Out, error)) (Out,
 	}
 	return fn(&d)
 }
+
 func (c *Catalog) syncImmediateConfig() {
 	if c.cfg == nil {
 		return
@@ -149,6 +150,7 @@ func (c *Catalog) syncImmediateConfig() {
 		c.work.SetLimits(work.SlotLimits{LocalGPU: tun.Work.Slots.LocalGpu, RemoteSession: tun.Work.Slots.RemoteSession, LocalCPU: tun.Work.Slots.LocalCpu, Network: tun.Work.Slots.Network})
 	}
 }
+
 func redactJobPreview(v *contract.JobView, img contract.ImageLevel) {
 	if v.Progress != nil && v.Progress.PreviewSHA != "" && img.Rank() < contract.ImgSafeImages.Rank() {
 		cp := *v.Progress
@@ -156,6 +158,7 @@ func redactJobPreview(v *contract.JobView, img contract.ImageLevel) {
 		v.Progress = &cp
 	}
 }
+
 func viewCallerJob(ctx context.Context, x *CallCtx, id contract.JobID, action string) (contract.JobView, error) {
 	v, err := x.Work.View(ctx, id)
 	if err == nil && !x.Access.IsOwner() && v.CallerID != x.Access.CallerID() {
@@ -163,6 +166,7 @@ func viewCallerJob(ctx context.Context, x *CallCtx, id contract.JobID, action st
 	}
 	return v, err
 }
+
 func viewCallerProposal(ctx context.Context, x *CallCtx, id, action string) (contract.ProposalView, error) {
 	pv, err := x.Auth.ViewProposal(ctx, id)
 	if err == nil && !x.Access.IsOwner() && pv.TokenID != x.Access.CallerID() {
@@ -170,9 +174,11 @@ func viewCallerProposal(ctx context.Context, x *CallCtx, id, action string) (con
 	}
 	return pv, err
 }
+
 func regOp[In, Out any](c *Catalog, name, summary string, req auth.Requirement, risk RiskLevel, pos []string, fn func(context.Context, *CallCtx, In) (Out, error)) {
 	Register(c, Descriptor{Name: name, Summary: summary, Req: req, Risk: risk, Positional: pos}, fn)
 }
+
 func (c *Catalog) RegisterSysOps() {
 	c.registerDiagAndConfigOps()
 	c.registerAuthAndWorkOps()
@@ -190,7 +196,8 @@ func (c *Catalog) registerDiagAndConfigOps() {
 		c.mu.RLock()
 		tgtFn := c.activeTgtFn
 		c.mu.RUnlock()
-		activeTarget, dataDir := "local", ""
+		activeTarget := "local"
+		dataDir := ""
 		if tgtFn != nil {
 			activeTarget = cmp.Or(tgtFn(), "local")
 		}
@@ -413,13 +420,14 @@ func (c *Catalog) registerAuthAndWorkOps() {
 	regOp(c, "job.reject", "Reject a protected job awaiting owner approval", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in JobRejectInput) (contract.JobView, error) {
 		return x.Work.Reject(ctx, in.ID, in.Reason)
 	})
-	regOp(c, "job.input", "Submit interactive prompt input to a waiting job", auth.Metadata(), RiskNormal, []string{"id", "value"}, func(ctx context.Context, x *CallCtx, in JobInputSubmit) (AckOutput, error) {
+	regOp(c, "job.input", "Submit interactive prompt input to a waiting job", auth.Metadata(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in JobInputSubmit) (AckOutput, error) {
 		if _, err := viewCallerJob(ctx, x, in.ID, "submit input to"); err != nil {
 			return AckOutput{}, err
 		}
 		return AckOutput{OK: true}, x.Work.SubmitInput(ctx, in.ID, in.PromptID, in.Value)
 	})
 }
+
 func discoverSystemFonts() []string {
 	var dirs []string
 	switch runtime.GOOS {

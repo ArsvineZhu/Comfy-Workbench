@@ -60,10 +60,22 @@ export function computeHalftoneUniforms(
   const p = Math.min(1, Math.max(0, Number.isFinite(rawProgress) ? rawProgress : 0));
   const time = reducedMotion ? 1.25 : timeSeconds;
   if (state === "wait") {
-    return { time, density: baseDensity * 0.85, dotRadius: 0.16, luminance: 0.36, dispersion: 0.08 };
+    return {
+      time,
+      density: baseDensity * 0.85,
+      dotRadius: 0.16,
+      luminance: 0.36,
+      dispersion: 0.08,
+    };
   }
   if (state === "reveal") {
-    return { time, density: baseDensity * 1.25, dotRadius: 0.31, luminance: 0.88, dispersion: 0.12 };
+    return {
+      time,
+      density: baseDensity * 1.25,
+      dotRadius: 0.31,
+      luminance: 0.88,
+      dispersion: 0.12,
+    };
   }
   return {
     time,
@@ -116,7 +128,10 @@ export function HalftoneSurface({
     if (!canvas) return;
     passRef.current?.dispose();
     passRef.current = createFullscreenQuadPass(canvas, HALFTONE_FS);
-    const mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const mq =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
     let rafId: number | null = null;
     const startAt = performance.now();
     let mounted = true;
@@ -170,7 +185,10 @@ export function HalftoneSurface({
       didMountRef.current = true;
       return;
     }
-    if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
       renderDeterministicFrame(true, 1.25);
     }
   }, [density, palette, progress, renderDeterministicFrame, state]);

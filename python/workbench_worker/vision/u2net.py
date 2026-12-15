@@ -13,7 +13,8 @@ from PIL import Image, ImageOps
 
 from .ort import OrtSession, create_session
 
-_MEAN, _STD = np.array([0.485, 0.456, 0.406], dtype=np.float32), np.array([0.229, 0.224, 0.225], dtype=np.float32)
+_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,9 +28,13 @@ class SubjectMask:
         y = ((np.arange(image_height, dtype=np.float64) + 0.5) * self.height / image_height - 0.5).clip(
             0, self.height - 1
         )
-        x0, y0 = x.astype(np.intp), y.astype(np.intp)
-        x1, y1 = (x0 + 1).clip(max=self.width - 1), (y0 + 1).clip(max=self.height - 1)
-        dx, dy, vals = x - x0, (y - y0)[:, None], self.values.reshape(self.height, self.width)
+        x0 = x.astype(np.intp)
+        y0 = y.astype(np.intp)
+        x1 = (x0 + 1).clip(max=self.width - 1)
+        y1 = (y0 + 1).clip(max=self.height - 1)
+        dx = x - x0
+        dy = (y - y0)[:, None]
+        vals = self.values.reshape(self.height, self.width)
         top = vals[y0[:, None], x0] * (1.0 - dx) + vals[y0[:, None], x1] * dx
         bot = vals[y1[:, None], x0] * (1.0 - dx) + vals[y1[:, None], x1] * dx
         return top * (1.0 - dy) + bot * dy
@@ -42,7 +47,8 @@ class SubjectMask:
 
     def write_png_atomic(self, destination: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        payload, tmp_path = self.to_png_bytes(), None
+        payload = self.to_png_bytes()
+        tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(
                 dir=destination.parent, prefix=f".{destination.name}.", suffix=".part", delete=False
@@ -65,7 +71,7 @@ class SubjectMask:
 def preprocess_u2net_image(image: Image.Image, *, input_side: int) -> NDArray[np.float32]:
     if input_side <= 0:
         raise ValueError("U2Net inputSide must be positive.")
-    rgba = ImageOps.exif_transpose(image).convert("RGBA")
+    rgba = (ImageOps.exif_transpose(image) or image).convert("RGBA")
     rgb = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
     px = np.asarray(rgb.resize((input_side, input_side), Image.Resampling.BILINEAR), dtype=np.float32)
     px /= max(1.0, float(px.max()))
@@ -88,8 +94,11 @@ class U2NetExtractor:
             )
         else:
             self._session = session
-        ins, outs, self._lock = self._session.get_inputs(), self._session.get_outputs(), Lock()
-        self._input_name, self._output_name = (ins[0].name if ins else "input.1"), (outs[0].name if outs else "1959")
+        ins = self._session.get_inputs()
+        outs = self._session.get_outputs()
+        self._lock = Lock()
+        self._input_name = ins[0].name if ins else "input.1"
+        self._output_name = outs[0].name if outs else "1959"
         sh = ins[0].shape if (ins and len(ins[0].shape) == 4) else ()
         self._model_input_side = sh[2] if (sh and isinstance(sh[2], int) and sh[2] > 0 and sh[2] == sh[3]) else None
 

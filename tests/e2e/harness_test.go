@@ -83,7 +83,8 @@ func startHostSubprocess(t *testing.T, dataDir string) *hostProcess {
 	mustOKf(t, err, "StdinPipe: %v", err)
 	stdoutPipe, err := cmd.StdoutPipe()
 	mustOKf(t, err, "StdoutPipe: %v", err)
-	outBuf, errBuf := &syncBuffer{}, &syncBuffer{}
+	outBuf := &syncBuffer{}
+	errBuf := &syncBuffer{}
 	cmd.Stderr = errBuf
 	mustDoFmt(t, cmd.Start(), "start workbench host: %v")
 	hp := &hostProcess{cmd: cmd, stdin: stdinPipe, stdout: outBuf, stderr: errBuf, lines: make(chan string, 64), done: make(chan error, 1), readDone: make(chan struct{})}
@@ -178,7 +179,8 @@ func execWorkbench(ctx context.Context, dataDir string, args ...string) (int, st
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	err, code := cmd.Run(), 0
+	err := cmd.Run()
+	code := 0
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

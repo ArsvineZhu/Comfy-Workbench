@@ -170,7 +170,11 @@ export function createFullscreenQuadPass(
 ): FullscreenQuadPass | null {
   let gl: WebGL2RenderingContext | null = null;
   try {
-    gl = canvas.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "high-performance" });
+    gl = canvas.getContext("webgl2", {
+      alpha: false,
+      antialias: false,
+      powerPreference: "high-performance",
+    });
   } catch {
     gl = null;
   }
@@ -201,7 +205,11 @@ export function createFullscreenQuadPass(
   const posLoc = gl.getAttribLocation(program, "a_position");
   if (!buf || posLoc < 0) return null;
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+    gl.STATIC_DRAW,
+  );
 
   const uCache = new Map<string, WebGLUniformLocation | null>();
   let disposed = false;
@@ -238,7 +246,9 @@ export function createFullscreenQuadPass(
   };
 }
 
-export function createOpticalRevealRenderer(canvas: HTMLCanvasElement): OpticalRevealRenderer | null {
+export function createOpticalRevealRenderer(
+  canvas: HTMLCanvasElement,
+): OpticalRevealRenderer | null {
   const pass = createFullscreenQuadPass(canvas, OPTICAL_REVEAL_FS_SOURCE);
   if (!pass) return null;
   const { gl } = pass;
@@ -252,7 +262,17 @@ export function createOpticalRevealRenderer(canvas: HTMLCanvasElement): OpticalR
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array([128, 128, 128, 255]),
+  );
 
   return {
     uploadPreview(source) {
@@ -279,7 +299,8 @@ export function createOpticalRevealRenderer(canvas: HTMLCanvasElement): OpticalR
       gl.uniform1f(pass.uniform("u_dotsEnabled"), params.dotsEnabled ? 1 : 0);
       gl.uniform1i(pass.uniform("u_colorMode"), params.colorMode);
       gl.uniform1f(pass.uniform("u_hasPreview"), params.hasPreview ? 1 : 0);
-      for (let i = 0; i < 4; i += 1) gl.uniform3fv(pass.uniform(`u_palette[${i}]`), params.palette[i]!);
+      for (let i = 0; i < 4; i += 1)
+        gl.uniform3fv(pass.uniform(`u_palette[${i}]`), params.palette[i]!);
       pass.drawQuad(w, h);
     },
     dispose() {

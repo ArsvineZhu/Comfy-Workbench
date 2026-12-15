@@ -65,7 +65,8 @@ class WorkflowModesParityTests(unittest.TestCase):
             doc = cast("dict[str, object]", raw)
             cases = cast("list[dict[str, object]]", doc["cases"])
             self.assertGreater(len(cases), 0)
-            modes_mod, output_node_cls = _load_prompt_ide_modes(), type("_OutputNode", (), {"OUTPUT_NODE": True})
+            modes_mod = _load_prompt_ide_modes()
+            output_node_cls = type("_OutputNode", (), {"OUTPUT_NODE": True})
             regular_node_cls = type("_RegularNode", (), {"OUTPUT_NODE": False})
             output_classes = {"PreviewImage", "SaveImage"}
             for case in cases:

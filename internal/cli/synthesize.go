@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/spf13/cobra"
 	"io"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/spf13/cobra"
 )
 
 func camelToKebab(s string) string {
@@ -55,12 +56,14 @@ func readRawInputFlag(raw string, stdin io.Reader) (json.RawMessage, error) {
 	}
 	return json.RawMessage(trimmed), nil
 }
+
 func wrapIfErr(err error, msg string) error {
 	if err == nil {
 		return nil
 	}
 	return diag.Wrap(err, contract.ErrValidation, msg, nil)
 }
+
 func synthesizeCatalogCommands(root *cobra.Command, descs []catalog.Descriptor, env *cliEnv) {
 	groups := map[string]*cobra.Command{}
 	ensureParent := func(parts []string) *cobra.Command {
@@ -93,9 +96,11 @@ func synthesizeCatalogCommands(root *cobra.Command, descs []catalog.Descriptor, 
 		if len(parts) == 3 && parts[0] == "auth" && parts[1] == "login" {
 			parts = []string{"auth", "device", parts[2]}
 		}
-		parent, leafName := root, parts[0]
+		parent := root
+		leafName := parts[0]
 		if len(parts) > 1 {
-			parent, leafName = ensureParent(parts[:len(parts)-1]), parts[len(parts)-1]
+			parent = ensureParent(parts[:len(parts)-1])
+			leafName = parts[len(parts)-1]
 		}
 		useLine := leafName
 		for _, pos := range desc.Positional {
@@ -149,6 +154,7 @@ func synthesizeCatalogCommands(root *cobra.Command, descs []catalog.Descriptor, 
 	}
 	attachWatchCommands(root, groups, env)
 }
+
 func attachStructFlags(cmd *cobra.Command, rt reflect.Type) []fieldBinding {
 	for rt != nil && rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
@@ -185,6 +191,7 @@ func attachStructFlags(cmd *cobra.Command, rt reflect.Type) []fieldBinding {
 	}
 	return bindings
 }
+
 func parseTypedFlagValue(kind reflect.Kind, raw string) (any, error) {
 	switch kind {
 	case reflect.String:
@@ -212,8 +219,10 @@ func parseTypedFlagValue(kind reflect.Kind, raw string) (any, error) {
 		return parsed, wrapIfErr(json.Unmarshal([]byte(raw), &parsed), fmt.Sprintf("expected JSON value for flag, got %q", raw))
 	}
 }
+
 func buildInputPayload(cmd *cobra.Command, bindings []fieldBinding, positional, args []string) (map[string]any, error) {
-	out, byJSON := map[string]any{}, map[string]fieldBinding{}
+	out := map[string]any{}
+	byJSON := map[string]fieldBinding{}
 	for _, b := range bindings {
 		byJSON[b.jsonName] = b
 		if !cmd.Flags().Changed(b.flagName) {

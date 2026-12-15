@@ -31,11 +31,9 @@ class CdpSmokeReport:
 
 
 def discover_cdp_page_ws_url(cdp_http_base: str, timeout_sec: float = 15.0) -> str:
-    list_url, deadline, last_err = (
-        f"{cdp_http_base.rstrip('/')}/json/list",
-        time.monotonic() + timeout_sec,
-        "no page targets returned",
-    )
+    list_url = f"{cdp_http_base.rstrip('/')}/json/list"
+    deadline = time.monotonic() + timeout_sec
+    last_err = "no page targets returned"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     while time.monotonic() < deadline:
         try:
@@ -62,15 +60,11 @@ def discover_cdp_page_ws_url(cdp_http_base: str, timeout_sec: float = 15.0) -> s
 class CdpWebSocket:
     def __init__(self, ws_url: str, timeout_sec: float = 10.0) -> None:
         p = urllib.parse.urlparse(ws_url)
-        host, port, path = (
-            p.hostname or "127.0.0.1",
-            p.port or 80,
-            (f"{p.path or '/'}?{p.query}" if p.query else (p.path or "/")),
-        )
-        self._sock, key = (
-            socket.create_connection((host, port), timeout=timeout_sec),
-            base64.b64encode(os.urandom(16)).decode("ascii"),
-        )
+        host = p.hostname or "127.0.0.1"
+        port = p.port or 80
+        path = f"{p.path or '/'}?{p.query}" if p.query else (p.path or "/")
+        self._sock = socket.create_connection((host, port), timeout=timeout_sec)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
         req = f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\n"
         req += f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         self._sock.sendall(req.encode("ascii"))
@@ -82,7 +76,8 @@ class CdpWebSocket:
         head, self._leftover = buf.split(b"\r\n\r\n", 1)
         if b" 101 " not in head.splitlines()[0]:
             raise ConnectionError("CDP WebSocket handshake rejected")
-        self._next_id, self.uncaught_errors = 0, list[str]()
+        self._next_id = 0
+        self.uncaught_errors = list[str]()
 
     def close(self) -> None:
         self._sock.close()
@@ -92,12 +87,15 @@ class CdpWebSocket:
             if not (chunk := self._sock.recv(max(4096, size - len(self._leftover)))):
                 raise ConnectionError("Unexpected EOF reading CDP WebSocket frame")
             self._leftover += chunk
-        out, self._leftover = self._leftover[:size], self._leftover[size:]
+        out = self._leftover[:size]
+        self._leftover = self._leftover[size:]
         return out
 
     def _send_text(self, text: str) -> None:
-        payload, mask_key = text.encode("utf-8"), os.urandom(4)
-        n, hdr = len(payload), bytearray([0x81])
+        payload = text.encode("utf-8")
+        mask_key = os.urandom(4)
+        n = len(payload)
+        hdr = bytearray([0x81])
         hdr.extend(
             [0x80 | n]
             if n < 126
@@ -110,10 +108,13 @@ class CdpWebSocket:
     def _read_frame_json(self) -> dict[str, object]:
         while True:
             b0, b1 = self._recv_exact(2)
-            opcode, masked, n = b0 & 0x0F, (b1 & 0x80) != 0, b1 & 0x7F
+            opcode = b0 & 0x0F
+            masked = (b1 & 0x80) != 0
+            n = b1 & 0x7F
             if n in {126, 127}:
                 (n,) = struct.unpack("!H" if n == 126 else "!Q", self._recv_exact(2 if n == 126 else 8))
-            mask_b, body = (self._recv_exact(4) if masked else b""), self._recv_exact(n)
+            mask_b = self._recv_exact(4) if masked else b""
+            body = self._recv_exact(n)
             if masked:
                 body = bytes(b ^ mask_b[i % 4] for i, b in enumerate(body))
             if opcode == 0x8:
@@ -176,12 +177,10 @@ def run_cdp_session_checks(ws_url: str) -> CdpSmokeReport:
             cdp.call(m)
         cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
         p = cdp.eval_json(SMOKE_JS_PROBE)
-        booted, kind, build, reduced = (
-            bool(p.get("booted")),
-            str(p.get("statusKind", "")),
-            str(p.get("build", "")),
-            bool(p.get("reducedStatic")),
-        )
+        booted = bool(p.get("booted"))
+        kind = str(p.get("statusKind", ""))
+        build = str(p.get("build", ""))
+        reduced = bool(p.get("reducedStatic"))
         media = mr if isinstance(mr := p.get("mediaCode", 0), int) and not isinstance(mr, bool) else 0
         errs = [*cdp.uncaught_errors, *(["HostStatus returned forbidden version field"] if p.get("hasVersion") else [])]
         ok = booted and not errs and kind == "ready" and bool(build) and media in {200, 403, 404} and reduced
@@ -197,7 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cdp-url", default=None)
     parser.add_argument("--timeout", type=float, default=20.0)
     args = parser.parse_args(argv)
-    proc, tmp_dir = cast("subprocess.Popen[bytes] | None", None), cast("tempfile.TemporaryDirectory[str] | None", None)
+    proc = cast("subprocess.Popen[bytes] | None", None)
+    tmp_dir = cast("tempfile.TemporaryDirectory[str] | None", None)
     try:
         if args.binary is not None:
             tmp_dir = tempfile.TemporaryDirectory(prefix="cw-cdp-smoke-")

@@ -3,6 +3,11 @@ package domains_studio_test
 import (
 	"bufio"
 	"bytes"
+	"comfy-workbench/internal/adapter/comfyui"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/domain/generation"
+	"comfy-workbench/internal/external"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
@@ -22,12 +27,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/adapter/comfyui"
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/domain/generation"
-	"comfy-workbench/internal/external"
 )
 
 var minimalPNG = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82}
@@ -42,6 +41,7 @@ func (r *dynamicTargetResolver) Set(t contract.ComputeTarget) {
 	r.target = t
 	r.mu.Unlock()
 }
+
 func (r *dynamicTargetResolver) ActiveTarget(context.Context) (contract.ComputeTarget, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -62,7 +62,8 @@ type upstreamComfyMock struct {
 
 func startUpstreamComfyThroughPythonSim(t *testing.T) (*upstreamComfyMock, string) {
 	t.Helper()
-	m, mux := &upstreamComfyMock{mode: "normal", uploads: map[string][]byte{}, outputs: map[string][]byte{}, history: map[string]map[string]any{}, wsClients: map[string]net.Conn{}}, http.NewServeMux()
+	m := &upstreamComfyMock{mode: "normal", uploads: map[string][]byte{}, outputs: map[string][]byte{}, history: map[string]map[string]any{}, wsClients: map[string]net.Conn{}}
+	mux := http.NewServeMux()
 	mux.HandleFunc("/system_stats", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"system":{"os":"linux","ram_total":68719476736,"ram_free":34359738368},"devices":[{"name":"RTX 4090","type":"cuda","index":0,"vram_total":25769803776,"vram_free":21474836480}]}`))
@@ -138,7 +139,9 @@ func startUpstreamComfyThroughPythonSim(t *testing.T) (*upstreamComfyMock, strin
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		m.mu.Lock()
 		m.seq++
-		pid, mode, seq := fmt.Sprintf("prompt_%d", m.seq), m.mode, m.seq
+		pid := fmt.Sprintf("prompt_%d", m.seq)
+		mode := m.mode
+		seq := m.seq
 		m.mu.Unlock()
 		go m.simulateExecution(pid, body.ClientID, mode)
 		w.Header().Set("Content-Type", "application/json")
@@ -210,7 +213,9 @@ func (m *upstreamComfyMock) waitWSConn(clientID string) net.Conn {
 }
 
 func (m *upstreamComfyMock) simulateExecution(promptID, clientID, mode string) {
-	conn, outName, outBytes := m.waitWSConn(clientID), promptID+"_out.png", append(append([]byte{}, minimalPNG...), []byte(promptID)...)
+	conn := m.waitWSConn(clientID)
+	outName := promptID + "_out.png"
+	outBytes := append(append([]byte{}, minimalPNG...), []byte(promptID)...)
 	switch mode {
 	case "node_error":
 		time.Sleep(25 * time.Millisecond)
@@ -265,7 +270,8 @@ func waitRunTerminal(t *testing.T, svc *generation.Service, subID string) contra
 
 func TestGenerationFourPhaseLifecycleWSDropBatchesCancelAndSlots(t *testing.T) {
 	mockComfy, proxyURL := startUpstreamComfyThroughPythonSim(t)
-	env, ctx := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), nil), context.Background()
+	env := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), nil)
+	ctx := context.Background()
 	_, _ = env.cfg.Set(ctx, true, "generation.historyPollInterval", 40*time.Millisecond)
 	targets := &dynamicTargetResolver{}
 	targets.Set(contract.ComputeTarget{ID: "local-1", Kind: "local", Name: "Local Sim", BaseURL: proxyURL, Online: true})

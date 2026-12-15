@@ -61,7 +61,7 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "Comfy Workbench", Width: 1440, Height: 920, MinWidth: 960, MinHeight: 640,
 		BackgroundColour: application.NewRGBA(15, 17, 23, 255),
-		Hidden:           cfg.Background, EnableFileDrop: true, ZoomControlEnabled: true, URL: "/",
+		Hidden:           cfg.Background, EnableFileDrop: true, ZoomControlEnabled: false, URL: "/",
 	})
 	mainWin.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
 		if !quitting.Load() && bridge.core.HasActiveJobs() {
@@ -97,7 +97,8 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 			return dlg.PromptForSingleSelection()
 		},
 	)
-	tray, trayMenu := app.SystemTray.New(), application.NewMenu()
+	tray := app.SystemTray.New()
+	trayMenu := application.NewMenu()
 	tray.SetIcon(trayIconPNG)
 	tray.SetTooltip("Comfy Workbench")
 	trayMenu.Add("Open Comfy Workbench").OnClick(func(_ *application.Context) { showWin() })

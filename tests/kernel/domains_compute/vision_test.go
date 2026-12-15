@@ -2,6 +2,18 @@ package domains_compute_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/adapter/colab"
+	"comfy-workbench/internal/adapter/visionworker"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/catalog"
+	"comfy-workbench/internal/config"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/domain/compute"
+	"comfy-workbench/internal/domain/training"
+	"comfy-workbench/internal/domain/vision"
+	"comfy-workbench/internal/store"
+	"comfy-workbench/internal/work"
 	"context"
 	"encoding/binary"
 	"hash/crc32"
@@ -16,19 +28,6 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
-
-	"comfy-workbench/internal/adapter/colab"
-	"comfy-workbench/internal/adapter/visionworker"
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/catalog"
-	"comfy-workbench/internal/config"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/domain/compute"
-	"comfy-workbench/internal/domain/training"
-	"comfy-workbench/internal/domain/vision"
-	"comfy-workbench/internal/store"
-	"comfy-workbench/internal/work"
 )
 
 func resolveTestPython(t *testing.T) string {
@@ -82,7 +81,8 @@ type integratedStack struct {
 
 func newIntegratedStack(t *testing.T, vwOpts visionworker.Options, proxyTarget string) *integratedStack {
 	t.Helper()
-	dir, repoRoot := t.TempDir(), repoRootDir(t)
+	dir := t.TempDir()
+	repoRoot := repoRootDir(t)
 	simDir := filepath.Join(dir, "sim_colab")
 	mustDo(t, os.MkdirAll(simDir, 0o700))
 	cfg, err := config.Load(dir)
@@ -97,12 +97,14 @@ func newIntegratedStack(t *testing.T, vwOpts visionworker.Options, proxyTarget s
 	mustOKf(t, err, "store.NewBlobs: %v", err)
 	eng := work.New(db, wp, stream, cfg)
 	cfg.BindCommitter(eng)
-	authSvc, pyEnv := auth.New(db, eng, stream, cfg), append(os.Environ(), "PYTHONPATH="+filepath.Join(repoRoot, "python"), "SIM_COLAB_STATE_DIR="+simDir)
+	authSvc := auth.New(db, eng, stream, cfg)
+	pyEnv := append(os.Environ(), "PYTHONPATH="+filepath.Join(repoRoot, "python"), "SIM_COLAB_STATE_DIR="+simDir)
 	if len(vwOpts.Env) == 0 {
 		vwOpts.Env = pyEnv
 	}
 	vwOpts.WorkDir = repoRoot
-	vwClient, simScript := visionworker.New(vwOpts, stream), filepath.Join(repoRoot, "tests", "sim", "sim_colab_worker.py")
+	vwClient := visionworker.New(vwOpts, stream)
+	simScript := filepath.Join(repoRoot, "tests", "sim", "sim_colab_worker.py")
 	clClient := colab.New(colab.Options{
 		PythonPath: "python3",
 		WorkerArgs: []string{simScript, "--state-dir", simDir},
@@ -155,7 +157,8 @@ func makeSyntheticPNG(t *testing.T, w, h int, top, bottom color.NRGBA, textComme
 	if textComment == "" {
 		return raw
 	}
-	iendPos, payload := len(raw)-12, append([]byte("parameters\x00"), []byte(textComment)...)
+	iendPos := len(raw) - 12
+	payload := append([]byte("parameters\x00"), []byte(textComment)...)
 	var chunk bytes.Buffer
 	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(payload)))
 	chunk.WriteString("tEXt")
@@ -191,7 +194,8 @@ func waitJobStatus(t *testing.T, eng *work.Engine, jobID contract.JobID, want co
 }
 
 func TestVisionFailClosedNSFWThresholdInvalidationAndWorkerPipeline(t *testing.T) {
-	mockWorkerPy, mockCode := filepath.Join(t.TempDir(), "mock_vision_cv.py"), strings.Join([]string{
+	mockWorkerPy := filepath.Join(t.TempDir(), "mock_vision_cv.py")
+	mockCode := strings.Join([]string{
 		"import json, sys", "from pathlib import Path", "for raw in sys.stdin.buffer:", "    msg = json.loads(raw.decode())", "    mid, m, p = msg.get('id'), msg.get('method'), msg.get('params', {})", "    if mid is None: continue", "    if m == 'vision.tag':", "        assert 'rawThreshold' in p and 'generalThreshold' in p",
 		"        res = {'categories': {'general': {'1girl': 0.94, 'blue_archive': 0.88}, 'rating': {'rating:safe': 0.97}}, 'providersUsed': ['CPUExecutionProvider']}", "    elif m == 'vision.subject_mask':", "        Path(p['outputMaskPath']).write_bytes(Path(p['imagePath']).read_bytes())", "        res = {'outputMaskPath': p['outputMaskPath'], 'width': 64, 'height': 64}", "    elif m == 'vision.detect_watermarks':", "        assert 'confidenceMin' in p and 'maxRegions' in p",
 		"        res = {'boxes': [{'x': 0.7, 'y': 0.8, 'w': 0.25, 'h': 0.15, 'confidence': 0.91}], 'providersUsed': ['CPUExecutionProvider']}", "    elif m == 'vision.oklab':", "        res = {'isSubject': bool(p.get('maskPath')), 'coverage': 1.0, 'width': 64, 'height': 64, 'averageHex': '#224488', 'selectedAverageHex': '#224488', 'swatches': [{'hex': '#224488', 'r': 34, 'g': 68, 'b': 136, 'fraction': 1.0}]}", "    elif m == 'cv.extract_character_colors':",
@@ -200,7 +204,9 @@ func TestVisionFailClosedNSFWThresholdInvalidationAndWorkerPipeline(t *testing.T
 	mustDo(t, os.WriteFile(mockWorkerPy, []byte(mockCode), 0o600))
 	st := newIntegratedStack(t, visionworker.Options{PythonPath: resolveTestPython(t)}, "127.0.0.1:9")
 	defer st.cleanup()
-	ctx, cleanSHA, explicitSHA := context.Background(), putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 30, G: 80, B: 180, A: 255}, color.NRGBA{R: 40, G: 140, B: 210, A: 255}, "1girl, landscape")), putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 50, G: 60, B: 70, A: 255}, color.NRGBA{R: 80, G: 90, B: 100, A: 255}, "masterpiece, pussy, uncensored"))
+	ctx := context.Background()
+	cleanSHA := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 30, G: 80, B: 180, A: 255}, color.NRGBA{R: 40, G: 140, B: 210, A: 255}, "1girl, landscape"))
+	explicitSHA := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 50, G: 60, B: 70, A: 255}, color.NRGBA{R: 80, G: 90, B: 100, A: 255}, "masterpiece, pussy, uncensored"))
 	decHide, err := st.visionSvc.MediaPolicyBlocked(ctx, auth.Access{}, cleanSHA, contract.MediaPolicyHide)
 	mustOKf(t, err, "MediaPolicyBlocked hide: %v", err)
 	failIf(t, !decHide.Blocked || !decHide.Blurred || decHide.Safety.Level != contract.SafetyUnknown || !decHide.Enqueued, "expected fail-closed SafetyUnknown under hide, got %+v", decHide)

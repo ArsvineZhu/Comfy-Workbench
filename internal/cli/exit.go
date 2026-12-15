@@ -29,7 +29,9 @@ func (e *cliExitError) Error() string {
 	}
 	return fmt.Sprintf("exit code %d", e.code)
 }
+
 func (e *cliExitError) Unwrap() error { return e.err }
+
 func ExitCodeForError(err error) int {
 	if err == nil {
 		return ExitOK
@@ -48,6 +50,7 @@ func ExitCodeForError(err error) int {
 		return ExitError
 	}
 }
+
 func RenderError(w io.Writer, err error, jsonDiag bool) int {
 	if err == nil {
 		return ExitOK

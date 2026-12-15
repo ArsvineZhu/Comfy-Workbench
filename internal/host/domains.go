@@ -2,13 +2,6 @@ package host
 
 import (
 	"cmp"
-	"context"
-	"io"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
-
 	"comfy-workbench/internal/adapter/colab"
 	"comfy-workbench/internal/adapter/comfyui"
 	"comfy-workbench/internal/adapter/llm"
@@ -27,6 +20,15 @@ import (
 	"comfy-workbench/internal/domain/workflows"
 	"comfy-workbench/internal/external"
 	"comfy-workbench/internal/store"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // RegisterCatalogDescriptors registers all system and domain capability descriptors onto cat
@@ -52,73 +54,137 @@ type coreDomainsModule struct{ repoRoot string }
 
 func (m *coreDomainsModule) SchemaFragments() []store.Fragment {
 	return []store.Fragment{
-		dictionary.Schema(), models.Schema(), assets.Schema(), workflows.SchemaFragment(),
-		generation.SchemaFragment(), vision.Schema(), compute.Schema(), training.Schema(),
+		dictionary.Schema(),
+		models.Schema(),
+		assets.Schema(),
+		workflows.SchemaFragment(),
+		generation.SchemaFragment(),
+		vision.Schema(),
+		compute.Schema(),
+		training.Schema(),
 	}
 }
 
 func (m *coreDomainsModule) Wire(rt *Runtime) error {
-	repoRoot, visionDir := resolveWorkspaceRoot(m.repoRoot), filepath.Join(rt.DataDir, "models", "vision")
+	repoRoot := resolveWorkspaceRoot(m.repoRoot)
+	visionDir := filepath.Join(rt.DataDir, "models", "vision")
 	localPaths := external.LoadLocalPaths(rt.LocalConfigPath, repoRoot)
 	comfyRoot := cmp.Or(strings.TrimSpace(os.Getenv("WORKBENCH_COMFY_ROOT")), localPaths.ComfyRoot)
 	pyPath := resolveWorkerPython(repoRoot, localPaths.PythonExe)
-	tun, pyEnv := rt.Config.Tuning(), workerPythonEnv(repoRoot)
+	colabProxyPath := resolveColabProxyExe(repoRoot, pyPath)
+	tun := rt.Config.Tuning()
+	pyEnv := workerPythonEnv(repoRoot)
+	colabEnv := append([]string(nil), pyEnv...)
+	if colabProxyPath != "" && colabProxyPath != "colab" {
+		colabEnv = append(colabEnv, "WORKBENCH_COLAB_EXE="+colabProxyPath)
+	}
 	httpOpts := external.HTTPOptions{
-		MaxRedirects: tun.External.Http.MaxRedirects, RequestTimeout: tun.External.Http.RequestTimeout,
-		ConnectTimeout: tun.External.Http.ConnectTimeout, ExternalConnectTimeout: tun.External.Http.ExternalConnectTimeout,
+		MaxRedirects:           tun.External.Http.MaxRedirects,
+		RequestTimeout:         tun.External.Http.RequestTimeout,
+		ConnectTimeout:         tun.External.Http.ConnectTimeout,
+		ExternalConnectTimeout: tun.External.Http.ExternalConnectTimeout,
 	}
 	visionClient := visionworker.New(visionworker.Options{
-		PythonPath: pyPath, WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
-		StderrLimit: int(tun.External.Process.StderrRing), RPCTimeout: tun.External.Worker.RpcTimeout,
+		PythonPath:    pyPath,
+		VisionArgs:    workerModuleArgs(repoRoot, "workbench_worker.vision_worker"),
+		CVArgs:        workerModuleArgs(repoRoot, "workbench_worker.cv_worker"),
+		WorkDir:       repoRoot,
+		Env:           pyEnv,
+		ShutdownGrace: tun.Work.ShutdownGrace,
+		StderrLimit:   int(tun.External.Process.StderrRing),
+		RPCTimeout:    tun.External.Worker.RpcTimeout,
 	}, rt.Stream)
-	colabClient := colab.New(colab.Options{
-		PythonPath: pyPath, WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
-		StderrLimit: int(tun.External.Process.StderrRing), RPCTimeout: tun.External.Worker.RpcTimeout,
-	}, rt.Stream)
-	comfyClient, llmClient := comfyui.New(httpOpts), llm.New(httpOpts)
+	colabRPCTimeout := max(tun.External.Worker.RpcTimeout, tun.Compute.Colab.AssignTimeout+60*time.Second)
+	colabOpts := colab.Options{
+		PythonPath:    pyPath,
+		WorkerArgs:    workerModuleArgs(repoRoot, "workbench_worker.colab_worker"),
+		ProxyPath:     colabProxyPath,
+		WorkDir:       repoRoot,
+		Env:           colabEnv,
+		ShutdownGrace: tun.Work.ShutdownGrace,
+		StderrLimit:   int(tun.External.Process.StderrRing),
+		RPCTimeout:    colabRPCTimeout,
+	}
+	if pyPath != "" && (colabProxyPath == "colab" || strings.EqualFold(filepath.Ext(colabProxyPath), ".cmd") || strings.EqualFold(filepath.Ext(colabProxyPath), ".bat")) {
+		colabOpts.ProxyPath = pyPath
+		colabOpts.ProxyArgs = func(sessionName, sshKeyPath string) []string {
+			args := []string{"-u", "-c", "import sys; from colab_cli.cli import main; sys.exit(main())", "ssh", "--proxy-mode", "--session", sessionName}
+			if strings.TrimSpace(sshKeyPath) != "" {
+				args = append(args, "--ssh-key", sshKeyPath)
+			}
+			return args
+		}
+	}
+	colabClient := colab.New(colabOpts, rt.Stream)
+	comfyClient := comfyui.New(httpOpts)
+	llmClient := llm.New(httpOpts)
 
 	dictSvc, err := dictionary.New(rt.DB, rt.Work, rt.Config, rt.DataDir, repoRoot)
 	if err != nil {
 		return err
 	}
 	modelsSvc, err := models.New(rt.DB, rt.Work, rt.Config, rt.ExternalHTTP, models.SecretReaderFunc(rt.Keyring.Get), models.Options{
-		DataDir: rt.DataDir, RepoRoot: repoRoot, ComfyRoot: comfyRoot, VisionDir: visionDir,
+		DataDir:   rt.DataDir,
+		RepoRoot:  repoRoot,
+		ComfyRoot: comfyRoot,
+		VisionDir: visionDir,
 	})
 	if err != nil {
 		return err
 	}
 	safetyBridge := &hostSafetyBridge{auth: rt.Auth}
 	assetsSvc, err := assets.New(rt.DB, rt.Work, rt.Blobs, rt.Config, safetyBridge, assets.Options{
-		DataDir: rt.DataDir, ComfyRoot: comfyRoot, Vision: safetyBridge,
+		DataDir:   rt.DataDir,
+		ComfyRoot: comfyRoot,
+		Vision:    safetyBridge,
 	})
 	if err != nil {
 		return err
 	}
 	computeSvc := compute.New(rt.DataDir, rt.DB, rt.Work, rt.Config, colabClient, compute.Deps{
-		Models: &hostComputeModelsBridge{models: modelsSvc},
+		Models:    &hostComputeModelsBridge{models: modelsSvc},
+		ComfyRoot: comfyRoot,
+		PythonExe: pyPath,
 	})
 	assetPort := &hostAssetPortBridge{assets: assetsSvc}
 	visionSvc := vision.New(rt.DataDir, repoRoot, rt.DB, rt.Blobs, rt.Work, rt.Config, visionClient, vision.Deps{
-		Assets: assetPort, Models: &hostVisionModelsBridge{models: modelsSvc, dataDir: rt.DataDir, visionDir: visionDir}, Cloud: computeSvc,
+		Assets: assetPort,
+		Models: &hostVisionModelsBridge{models: modelsSvc, dataDir: rt.DataDir, visionDir: visionDir},
+		Cloud:  computeSvc,
 	})
 	safetyBridge.vision = visionSvc
 
 	wfSvc, err := workflows.New(workflows.Options{
-		DB: rt.DB, Work: rt.Work, Config: rt.Config, LLM: llmClient, Linter: dictSvc, Secrets: rt.Keyring,
-		ObjectInfo: &hostObjectInfoBridge{comfy: comfyClient, compute: computeSvc}, WorkflowsDir: filepath.Join(repoRoot, "workflows"),
+		DB:           rt.DB,
+		Work:         rt.Work,
+		Config:       rt.Config,
+		LLM:          llmClient,
+		Linter:       dictSvc,
+		Secrets:      rt.Keyring,
+		ObjectInfo:   &hostObjectInfoBridge{comfy: comfyClient, compute: computeSvc},
+		WorkflowsDir: filepath.Join(repoRoot, "workflows"),
 	})
 	if err != nil {
 		return err
 	}
 	genSvc, err := generation.New(generation.Options{
-		DB: rt.DB, Blobs: rt.Blobs, Work: rt.Work, Config: rt.Config, Comfy: comfyClient,
-		Compiler: wfSvc, Targets: computeSvc, Assets: &hostGenerationAssetBridge{assets: assetsSvc, blobs: rt.Blobs},
+		DB:       rt.DB,
+		Blobs:    rt.Blobs,
+		Work:     rt.Work,
+		Config:   rt.Config,
+		Comfy:    comfyClient,
+		Compiler: wfSvc,
+		Targets:  computeSvc,
+		Assets:   &hostGenerationAssetBridge{assets: assetsSvc, blobs: rt.Blobs},
 	})
 	if err != nil {
 		return err
 	}
 	trainSvc := training.New(rt.DataDir, repoRoot, rt.DB, rt.Blobs, rt.Work, rt.Config, training.Deps{
-		Assets: assetPort, Vision: visionSvc, Models: &hostTrainingModelsBridge{models: modelsSvc}, Colab: computeSvc,
+		Assets: assetPort,
+		Vision: visionSvc,
+		Models: &hostTrainingModelsBridge{models: modelsSvc},
+		Colab:  computeSvc,
 	})
 
 	rt.Catalog.SetActiveTargetProvider(func() string { return computeSvc.ActiveTargetKind(context.Background()) })
@@ -207,19 +273,81 @@ func resolveWorkerPython(repoRoot, localConfigPython string) string {
 	return ""
 }
 
+func resolveColabProxyExe(repoRoot, pyPath string) string {
+	var candidates []string
+	if envOverride := strings.TrimSpace(os.Getenv("WORKBENCH_COLAB_EXE")); envOverride != "" {
+		candidates = append(candidates, envOverride)
+	}
+	if strings.TrimSpace(pyPath) != "" {
+		pyDir := filepath.Dir(pyPath)
+		candidates = append(candidates,
+			filepath.Join(pyDir, "colab.exe"),
+			filepath.Join(pyDir, "Scripts", "colab.exe"),
+			filepath.Join(pyDir, "colab.cmd"),
+			filepath.Join(pyDir, "Scripts", "colab.cmd"),
+			filepath.Join(pyDir, "colab"),
+		)
+	}
+	if strings.TrimSpace(repoRoot) != "" {
+		candidates = append(candidates,
+			filepath.Join(repoRoot, ".venv", "Scripts", "colab.exe"),
+			filepath.Join(repoRoot, "python", ".venv", "Scripts", "colab.exe"),
+			filepath.Join(repoRoot, "runtime", "python", "Scripts", "colab.exe"),
+			filepath.Join(repoRoot, ".venv", "Scripts", "colab.cmd"),
+			filepath.Join(repoRoot, "python", ".venv", "Scripts", "colab.cmd"),
+			filepath.Join(repoRoot, "runtime", "python", "Scripts", "colab.cmd"),
+			filepath.Join(repoRoot, ".venv", "bin", "colab"),
+			filepath.Join(repoRoot, "python", ".venv", "bin", "colab"),
+			filepath.Join(repoRoot, "runtime", "python", "bin", "colab"),
+		)
+	}
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	if found, err := exec.LookPath("colab"); err == nil && found != "" {
+		return found
+	}
+	return "colab"
+}
+
+func workerModuleArgs(repoRoot, moduleName string) []string {
+	pyDir := filepath.Join(repoRoot, "python")
+	if st, err := os.Stat(pyDir); err == nil && st.IsDir() {
+		absPy, err := filepath.Abs(pyDir)
+		if err != nil {
+			absPy = pyDir
+		}
+		// Embedded Windows Python with ._pth ignores PYTHONPATH, so prepend absPy explicitly.
+		return []string{
+			"-c",
+			"import runpy,sys;sys.path.insert(0," + strconv.Quote(absPy) + ");runpy.run_module(" + strconv.Quote(moduleName) + ",run_name='__main__')",
+		}
+	}
+	return []string{"-m", moduleName}
+}
+
 func workerPythonEnv(repoRoot string) []string {
+	env := []string{
+		"PYTHONUTF8=1",
+		"PYTHONIOENCODING=utf-8",
+	}
 	pyDir := filepath.Join(repoRoot, "python")
 	if st, err := os.Stat(pyDir); err != nil || !st.IsDir() {
-		return nil
+		return env
 	}
 	absPy, err := filepath.Abs(pyDir)
 	if err != nil {
 		absPy = pyDir
 	}
 	if cur := os.Getenv("PYTHONPATH"); cur != "" {
-		return []string{"PYTHONPATH=" + absPy + string(os.PathListSeparator) + cur}
+		return append(env, "PYTHONPATH="+absPy+string(os.PathListSeparator)+cur)
 	}
-	return []string{"PYTHONPATH=" + absPy}
+	return append(env, "PYTHONPATH="+absPy)
 }
 
 type hostSafetyBridge struct {
@@ -256,6 +384,13 @@ func (b *hostSafetyBridge) MediaPolicyBlocked(ctx context.Context, sha256 string
 	return dec.Blocked, dec.Safety, err
 }
 
+func (b *hostSafetyBridge) EnqueueSafetyScan(ctx context.Context, sha256, reason string) error {
+	if b.vision == nil {
+		return nil
+	}
+	return b.vision.EnqueueBackgroundNSFWScan(ctx, sha256, reason)
+}
+
 func (b *hostSafetyBridge) ReadAssetVisionMetadata(ctx context.Context, sha256 string) ([]contract.CharacterColor, []contract.WatermarkRect, []contract.WatermarkRect, bool, error) {
 	if b.vision == nil {
 		return nil, nil, nil, false, nil
@@ -284,16 +419,20 @@ type hostAssetPortBridge struct{ assets *assets.Service }
 func (b *hostAssetPortBridge) ResolveBlobPath(_ context.Context, sha256 string) (string, error) {
 	return b.assets.BlobPath(sha256)
 }
+
 func (b *hostAssetPortBridge) ReadUserTags(ctx context.Context, sha256 string) ([]contract.AssetUserTag, error) {
 	tv, err := b.assets.GetTags(ctx, sha256)
 	return tv.UserTags, err
 }
+
 func (b *hostAssetPortBridge) ReadTags(ctx context.Context, sha256 string) (contract.AssetTagsView, error) {
 	return b.assets.GetTags(ctx, sha256)
 }
+
 func (b *hostAssetPortBridge) SyncAutoTags(ctx context.Context, sha256 string, tags []contract.AssetTagScore) error {
 	return b.assets.SaveAutoTags(ctx, sha256, tags)
 }
+
 func (b *hostAssetPortBridge) SyncPalettes(ctx context.Context, sha256 string, palettes []contract.AssetPalette) error {
 	return b.assets.SavePalettes(ctx, sha256, palettes)
 }
@@ -315,18 +454,22 @@ func (b *hostComputeModelsBridge) ResolveStageProfile(ctx context.Context, name 
 	}
 	return contract.StageProfileView{}, diag.NewFault(contract.ErrNotFound, "stage profile not found", map[string]any{"profile": name})
 }
+
 func (b *hostComputeModelsBridge) ListVisionModels(ctx context.Context) ([]contract.VisionModelSpec, error) {
 	return b.models.VisionSpecs(ctx)
 }
 
 type hostVisionModelsBridge struct {
-	models             *models.Service
-	dataDir, visionDir string
+	models    *models.Service
+	dataDir   string
+	visionDir string
 }
 
 var visionModelKeyAliases = map[string]string{
-	"pixai_onnx": "pixai-tagger", "pixai_config": "pixai-config",
-	"watermark_detector": "yolo11-watermark", "u2net": "u2net",
+	"pixai_onnx":         "pixai-tagger",
+	"pixai_config":       "pixai-config",
+	"watermark_detector": "yolo11-watermark",
+	"u2net":              "u2net",
 }
 
 func (b *hostVisionModelsBridge) ResolveVisionModel(ctx context.Context, key string) (contract.VisionModelSpec, string, error) {
@@ -395,6 +538,7 @@ func (b *hostGenerationAssetBridge) IngestAsset(ctx context.Context, data []byte
 	}
 	return det.Summary.SHA256, nil
 }
+
 func (b *hostGenerationAssetBridge) ReadAsset(_ context.Context, sha256Hex string) ([]byte, error) {
 	rc, err := b.blobs.Open(sha256Hex)
 	if err != nil {

@@ -1,22 +1,21 @@
 import type {
   LoraProjectConfig,
   LoraProjectItemView,
-  ProposalInterceptResult,
   QuickTagGroup,
   TrainingPlanView,
 } from "@comfy-workbench/protocol";
-import { isWorkbenchError } from "../../infra/ipc";
 
 export type LoraPresetKind = "lora" | "locon";
 export type LoraPredictionKind = "eps" | "vpred";
 export type LoraSectionTab = "samples" | "audit" | "calibration" | "train";
 export type LoraGalleryFilter = "all" | "active" | "masked" | "excluded" | "untagged";
 
-export interface LoraToast {
-  readonly id: number;
-  readonly message: string;
-  readonly tone: "default" | "error";
-  readonly traceId?: string;
+export interface GroupBalanceSegment {
+  readonly folder: string;
+  readonly activeCount: number;
+  readonly sharePct: number;
+  readonly estimatedSteps: number;
+  readonly color: string;
 }
 
 export const VRAM_TIER_PRESETS: readonly { label: string; mib: number }[] = [
@@ -32,28 +31,40 @@ export const DEFAULT_QUICK_TAG_GROUPS: readonly QuickTagGroup[] = [
   { name: "Quality", tags: ["masterpiece", "best_quality", "absurdres", "highres"] },
 ];
 
-export function tx(locale: string, zh: string, en: string): string {
-  return locale.toLowerCase().startsWith("zh") ? zh : en;
-}
+const SEGMENT_COLORS: readonly string[] = [
+  "#3b82f6",
+  "#10b981",
+  "#f59e0b",
+  "#8b5cf6",
+  "#ec4899",
+  "#06b6d4",
+];
 
-export function isProposalIntercept(value: unknown): value is ProposalInterceptResult {
-  if (typeof value !== "object" || value === null) {
-    return false;
+export function computeGroupBalance(
+  items: readonly LoraProjectItemView[],
+  targetSteps: number,
+): GroupBalanceSegment[] {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const item of items) {
+    if (item.excluded) continue;
+    const key = item.groupFolder.trim() || "default";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    total += 1;
   }
-  const rec = value as Record<string, unknown>;
-  return "proposal" in rec && !("summary" in rec) && !("projectName" in rec);
-}
-
-export function formatLoraError(err: unknown): { message: string; traceId?: string } {
-  if (isWorkbenchError(err)) {
-    const base = err.api.message?.trim() || err.api.code;
-    const hint = err.api.suggestion ? ` (${err.api.suggestion})` : "";
-    return { message: `${base}${hint}`, traceId: err.api.traceId };
-  }
-  if (err instanceof Error) {
-    return { message: err.message };
-  }
-  return { message: String(err) };
+  if (total === 0) return [];
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([folder, activeCount], idx) => {
+      const ratio = activeCount / total;
+      return {
+        folder,
+        activeCount,
+        sharePct: Math.round(ratio * 100),
+        estimatedSteps: Math.round(targetSteps * ratio),
+        color: SEGMENT_COLORS[idx % SEGMENT_COLORS.length] ?? "#3b82f6",
+      };
+    });
 }
 
 export function isVPredModelName(modelName: string): boolean {
@@ -121,17 +132,4 @@ export function defaultProjectConfig(preset: LoraPresetKind): LoraProjectConfig 
     keepTags: [],
     quickTagGroups: [...DEFAULT_QUICK_TAG_GROUPS],
   };
-}
-
-export async function blobToBase64(file: Blob): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const str = typeof reader.result === "string" ? reader.result : "";
-      const idx = str.indexOf(",");
-      resolve(idx >= 0 ? str.slice(idx + 1) : str);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
-    reader.readAsDataURL(file);
-  });
 }

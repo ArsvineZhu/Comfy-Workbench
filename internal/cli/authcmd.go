@@ -8,11 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/spf13/cobra"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 func parsePermissionSpecs(specs []string) (map[contract.PermissionArea]contract.PermissionLevel, error) {
@@ -22,7 +23,8 @@ func parsePermissionSpecs(specs []string) (map[contract.PermissionArea]contract.
 		if !ok {
 			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("invalid permission spec %q (expected <area>:<none|read|write>)", sp), nil)
 		}
-		area, lvl := contract.PermissionArea(areaStr), contract.PermissionLevel(lvlStr)
+		area := contract.PermissionArea(areaStr)
+		lvl := contract.PermissionLevel(lvlStr)
 		if !slices.Contains(contract.AllPermissionAreas, area) {
 			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("unknown permission area %q", area), nil)
 		}
@@ -33,6 +35,7 @@ func parsePermissionSpecs(specs []string) (map[contract.PermissionArea]contract.
 	}
 	return perms, nil
 }
+
 func attachAuthCommands(root *cobra.Command, env *cliEnv) {
 	var authGrp *cobra.Command
 	for _, sub := range root.Commands() {
@@ -123,6 +126,7 @@ func attachAuthCommands(root *cobra.Command, env *cliEnv) {
 	tokenCmd.Flags().StringVar(&setPlaintext, "set", "", "Store an explicit agent token in keyring")
 	authGrp.AddCommand(tokenCmd)
 }
+
 func runDeviceFlow(ctx context.Context, env *cliEnv, isRefresh bool, clientName string, owner bool, scope, images string, permSpecs []string, timeout time.Duration) error {
 	perms, err := parsePermissionSpecs(permSpecs)
 	if err != nil {

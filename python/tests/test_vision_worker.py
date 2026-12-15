@@ -74,7 +74,8 @@ class _FakeWatermarkSession:
         return ["CPUExecutionProvider"]
 
     def run(self, output_names: list[str], input_feed: dict[str, NDArray[np.float32]]) -> list[NDArray[np.float32]]:
-        _, batch = output_names, input_feed["images"].shape[0]
+        _ = output_names
+        batch = input_feed["images"].shape[0]
         out = np.zeros((batch, 5, 1), dtype=np.float32)
         out[0, :, 0] = np.array([320.0, 320.0, 128.0, 64.0, 0.82], dtype=np.float32)
         return [out]
@@ -94,7 +95,8 @@ class VisionWorkerTests(unittest.TestCase):
                 )
                 self.assertEqual(ort_mod.select_providers(prefer_gpu=False), ["CPUExecutionProvider"])
         with self.subTest("test_create_session_falls_back_to_cpu_when_gpu_init_fails"):
-            fake_session, fake_ort = _FakePixaiSession(), mock.Mock()
+            fake_session = _FakePixaiSession()
+            fake_ort = mock.Mock()
             fake_ort.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
             fake_ort.InferenceSession.side_effect = [RuntimeError("D3D12 init failed"), fake_session]
             with mock.patch.object(ort_mod, "_runtime", return_value=fake_ort):
@@ -156,8 +158,10 @@ class VisionWorkerTests(unittest.TestCase):
             )
             in_r, in_w = os.pipe()
             out_r, out_w = os.pipe()
-            s_in, c_in = os.fdopen(in_r, "rb", buffering=0), os.fdopen(in_w, "wb", buffering=0)
-            c_out, s_out = os.fdopen(out_r, "rb", buffering=0), os.fdopen(out_w, "wb", buffering=0)
+            s_in = os.fdopen(in_r, "rb", buffering=0)
+            c_in = os.fdopen(in_w, "wb", buffering=0)
+            c_out = os.fdopen(out_r, "rb", buffering=0)
+            s_out = os.fdopen(out_w, "wb", buffering=0)
             server = build_vision_server(pool=pool, stdin=s_in, stdout=s_out)
             thread = threading.Thread(target=lambda: server.serve_forever(protect_stdio=False), daemon=True)
             thread.start()

@@ -1,10 +1,34 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { FolderOpen, Image as ImageIcon, Loader2, Upload, X } from "lucide-react";
-import type { AssetSummary, ControlField, StudioMediaItem } from "@comfy-workbench/protocol";
+import type {
+  AssetSummary,
+  ControlField,
+  PromptCollection,
+  PromptScene,
+  StudioMediaItem,
+} from "@comfy-workbench/protocol";
 import { callOp, mediaUrl } from "../../../infra/ipc";
-import { Button, Popover, PopoverContent, PopoverTrigger, SafeImage, SegmentedControl, cn } from "../../../ui";
+import {
+  Badge,
+  Button,
+  Disclosure,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  SafeImage,
+  SegmentedControl,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  blobToBase64,
+  cn,
+} from "../../../ui";
 import { formatWorkbenchErrorMessage, useStudioText } from "../model/studioText";
-import { formatControlLabel, readFileAsBase64 } from "../model/workflowBindings";
+import {
+  formatControlLabel,
+  formatControlTooltip,
+  resolveControlEffectiveValue,
+} from "../model/workflowBindings";
 
 interface PickerEntry {
   readonly key: string;
@@ -23,7 +47,7 @@ function ReferenceAssetPickerPopover({
   readonly onPick: (filename: string, sha256: string) => void;
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState<"assets" | "output" | "input">("assets");
   const [loaded, setLoaded] = useState<{
@@ -39,31 +63,31 @@ function ReferenceAssetPickerPopover({
     let cancelled = false;
     const task =
       source === "assets"
-        ? callOp("assets.list", { limit: 32 }).then((res) =>
-            res.items.map(
-              (a: AssetSummary): PickerEntry => ({
-                key: a.sha256,
-                name: `${a.sha256.slice(0, 12)}.png`,
-                sha256: a.sha256,
-                width: a.width,
-                height: a.height,
-              }),
-            ),
-          )
-        : callOp("assets.studioMedia.list", { folder: source }).then((res) =>
-            res.items
-              .filter((m: StudioMediaItem): m is StudioMediaItem & { sha256: string } => Boolean(m.sha256))
+        ? callOp("assets.list", { limit: 32 }).then((res) => {
+            const items = Array.isArray(res?.items) ? res.items : [];
+            return items.map((a: AssetSummary): PickerEntry => ({
+              key: a.sha256,
+              name: `${a.sha256.slice(0, 12)}.png`,
+              sha256: a.sha256,
+              width: a.width,
+              height: a.height,
+            }));
+          })
+        : callOp("assets.studioMedia.list", { folder: source }).then((res) => {
+            const items = Array.isArray(res?.items) ? res.items : [];
+            return items
+              .filter((m: StudioMediaItem): m is StudioMediaItem & { sha256: string } =>
+                Boolean(m.sha256),
+              )
               .slice(0, 32)
-              .map(
-                (m): PickerEntry => ({
-                  key: `${m.folder}:${m.relPath}`,
-                  name: m.name,
-                  sha256: m.sha256,
-                  width: m.width,
-                  height: m.height,
-                }),
-              ),
-          );
+              .map((m): PickerEntry => ({
+                key: `${m.folder}:${m.relPath}`,
+                name: m.name,
+                sha256: m.sha256,
+                width: m.width,
+                height: m.height,
+              }));
+          });
     void task
       .then((list) => {
         if (!cancelled) setLoaded({ source, entries: list });
@@ -88,13 +112,9 @@ function ReferenceAssetPickerPopover({
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          title={tr("studio.pickInputImage", "Choose an input image from the gallery")}
-          className="studio-picker-trigger"
-        >
+        <button type="button" title={t("studio.pickInputImage")} className="studio-picker-trigger">
           <FolderOpen className="h-3 w-3 shrink-0" />
-          <span>{tr("studio.pickGallery", "Gallery")}</span>
+          <span>{t("studio.pickGallery")}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="studio-asset-picker-popover">
@@ -103,20 +123,18 @@ function ReferenceAssetPickerPopover({
           value={source}
           onValueChange={setSource}
           options={[
-            { value: "assets", label: tr("studio.archivedSource", "Assets") },
-            { value: "output", label: tr("studio.sourceOutput", "Outputs") },
-            { value: "input", label: tr("studio.sourceInput", "Inputs") },
+            { value: "assets", label: t("studio.archivedSource") },
+            { value: "output", label: t("studio.sourceOutput") },
+            { value: "input", label: t("studio.sourceInput") },
           ]}
         />
         {loading ? (
           <div className="studio-asset-picker-popover__empty">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>{tr("studio.loadingGallery", "Loading gallery…")}</span>
+            <span>{t("studio.loadingGallery")}</span>
           </div>
         ) : entries.length === 0 ? (
-          <div className="studio-asset-picker-popover__empty">
-            {tr("studio.noUsableImages", "No images available")}
-          </div>
+          <div className="studio-asset-picker-popover__empty">{t("studio.noUsableImages")}</div>
         ) : (
           <div className="studio-asset-picker-grid">
             {entries.map((item) => (
@@ -133,6 +151,7 @@ function ReferenceAssetPickerPopover({
                 <SafeImage
                   src={mediaUrl("thumb", item.sha256)}
                   alt={item.name}
+                  allowReveal={false}
                   loading="lazy"
                   className="h-full w-full object-cover"
                 />
@@ -150,6 +169,7 @@ export interface WorkflowImageInputCardProps {
   readonly value: string;
   readonly assetSha256?: string;
   readonly provenanceBadge?: ReactNode;
+  readonly disabledHint?: boolean;
   readonly onChange: (filename: string, sha256: string | null) => void;
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }
@@ -159,25 +179,27 @@ export function WorkflowImageInputCard({
   value,
   assetSha256,
   provenanceBadge,
+  disabledHint = false,
   onChange,
   onNotify,
 }: WorkflowImageInputCardProps): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { locale, t } = useStudioText();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const label = formatControlLabel(field);
+  const label = formatControlLabel(field, locale);
   const cleanValue = value.trim();
   const hasAsset = Boolean(assetSha256 || cleanValue);
   const thumbSrc = assetSha256 ? mediaUrl("thumb", assetSha256) : "";
+
   const handleFileUpload = async (file: File) => {
     if (!file.type.startsWith("image/")) {
-      onNotify(tr("studio.supportedImageFiles", "Choose a PNG, JPEG, or WebP image"), "error");
+      onNotify(t("studio.supportedImageFiles"), "error");
       return;
     }
     setUploading(true);
     try {
-      const dataB64 = await readFileAsBase64(file);
+      const dataB64 = await blobToBase64(file);
       const uploaded = await callOp("assets.upload", {
         dataB64,
         sourceName: file.name,
@@ -186,13 +208,14 @@ export function WorkflowImageInputCard({
       const sha = uploaded.summary.sha256;
       const widgetName = file.name || `${sha.slice(0, 12)}.png`;
       onChange(widgetName, sha);
-      onNotify(tr("studio.uploadedToInput", "Uploaded to {field}: {name}", { field: label, name: widgetName }));
+      onNotify(t("studio.uploadedToInput", { field: label, name: widgetName }));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
     } finally {
       setUploading(false);
     }
   };
+
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
@@ -203,16 +226,23 @@ export function WorkflowImageInputCard({
   };
 
   return (
-    <div className="studio-image-slot">
+    <div className={cn("studio-image-slot", disabledHint && "opacity-60")}>
       <div className="studio-image-slot__head">
-        <span className="studio-image-slot__label" title={field.key}>{label}</span>
+        <Tooltip delayDuration={250}>
+          <TooltipTrigger asChild>
+            <span className="studio-image-slot__label studio-control-label--tip">{label}</span>
+          </TooltipTrigger>
+          <TooltipContent side="left" className="whitespace-pre-line font-mono text-[11px]">
+            {formatControlTooltip(field, locale)}
+          </TooltipContent>
+        </Tooltip>
         {provenanceBadge}
       </div>
       <div className="studio-image-slot__row">
         <div
           role="button"
           tabIndex={0}
-          aria-label={`${tr("studio.upload", "Upload")} ${label}`}
+          aria-label={t("studio.uploadFieldAria", { field: label })}
           onClick={() => fileInputRef.current?.click()}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -233,17 +263,22 @@ export function WorkflowImageInputCard({
           {uploading ? (
             <Loader2 className="h-4 w-4 animate-spin text-[var(--geist-blue)]" />
           ) : thumbSrc ? (
-            <SafeImage src={thumbSrc} alt={cleanValue || label} className="h-full w-full object-cover" />
+            <SafeImage
+              src={thumbSrc}
+              alt={cleanValue || label}
+              allowReveal={false}
+              className="h-full w-full object-cover"
+            />
           ) : (
             <div className="studio-image-slot__placeholder">
               <ImageIcon className="h-3.5 w-3.5 opacity-60" />
-              <span>{tr("studio.notUploaded", "Empty")}</span>
+              <span>{t("studio.notUploaded")}</span>
             </div>
           )}
           {hasAsset && !uploading ? (
             <button
               type="button"
-              aria-label={tr("studio.clearField", "Clear {field}", { field: label })}
+              aria-label={t("studio.clearField", { field: label })}
               onClick={(e) => {
                 e.stopPropagation();
                 onChange("", null);
@@ -267,17 +302,94 @@ export function WorkflowImageInputCard({
         </div>
         <div className="studio-image-slot__meta">
           <div className="studio-image-slot__path" title={cleanValue || assetSha256}>
-            {cleanValue || (assetSha256 ? `${assetSha256.slice(0, 14)}…` : tr("studio.noInputSelected", "No input image selected"))}
+            {cleanValue ||
+              (assetSha256 ? `${assetSha256.slice(0, 14)}…` : t("studio.noInputSelected"))}
           </div>
           <div className="studio-image-slot__buttons">
-            <Button size="sm" variant="outline" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
               <Upload className="h-3 w-3" />
-              <span>{tr("studio.upload", "Upload")}</span>
+              <span>{t("studio.upload")}</span>
             </Button>
-            <ReferenceAssetPickerPopover onPick={(name, sha) => onChange(name, sha)} onNotify={onNotify} />
+            <ReferenceAssetPickerPopover
+              onPick={(name, sha) => onChange(name, sha)}
+              onNotify={onNotify}
+            />
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+export interface WorkflowImageInputDockProps {
+  readonly controls: readonly ControlField[];
+  readonly effectiveControls: Record<string, unknown>;
+  readonly inputAssets: Record<string, string>;
+  readonly collection: PromptCollection | null;
+  readonly scene: PromptScene | null;
+  readonly onPatchImage: (key: string, filename: string, sha256: string | null) => void;
+  readonly onNotify: (message: string, tone?: "default" | "error") => void;
+}
+
+export function WorkflowImageInputDock({
+  controls,
+  effectiveControls,
+  inputAssets,
+  collection,
+  scene,
+  onPatchImage,
+  onNotify,
+}: WorkflowImageInputDockProps): React.JSX.Element | null {
+  const { t } = useStudioText();
+  const imageFields = controls.filter((c) => c.kind === "image");
+  if (imageFields.length === 0) return null;
+
+  const filledCount = imageFields.filter((field) => {
+    const val = String(
+      resolveControlEffectiveValue(field, effectiveControls, collection, scene) ?? "",
+    ).trim();
+    const sha =
+      inputAssets[field.key] ?? (field.bindingKey ? inputAssets[field.bindingKey] : undefined);
+    return Boolean(val || sha);
+  }).length;
+
+  return (
+    <div className="studio-stage__image-dock">
+      <Disclosure
+        defaultOpen={filledCount > 0}
+        title={t("studio.referenceImages")}
+        badge={
+          <Badge variant={filledCount > 0 ? "blue" : "outline"} className="font-mono">
+            {filledCount}/{imageFields.length}
+          </Badge>
+        }
+      >
+        <div className="studio-stage__image-dock-grid">
+          {imageFields.map((field) => {
+            const val = String(
+              resolveControlEffectiveValue(field, effectiveControls, collection, scene) ?? "",
+            );
+            const sha =
+              inputAssets[field.key] ??
+              (field.bindingKey ? inputAssets[field.bindingKey] : undefined);
+            return (
+              <WorkflowImageInputCard
+                key={field.key}
+                field={field}
+                value={val}
+                assetSha256={sha}
+                onChange={(filename, nextSha) => onPatchImage(field.key, filename, nextSha)}
+                onNotify={onNotify}
+              />
+            );
+          })}
+        </div>
+      </Disclosure>
     </div>
   );
 }

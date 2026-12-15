@@ -1,6 +1,9 @@
 package external_test
 
 import (
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/external"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,10 +19,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/external"
 )
 
 func TestHTTPPoliciesAndTraceHeader(t *testing.T) {
@@ -31,7 +30,8 @@ func TestHTTPPoliciesAndTraceHeader(t *testing.T) {
 		}))
 		defer loopSrv.Close()
 		t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
-		loopClient, tr := external.NewHTTP(external.PolicyLoopback, external.HTTPOptions{}), diag.NewTrace()
+		loopClient := external.NewHTTP(external.PolicyLoopback, external.HTTPOptions{})
+		tr := diag.NewTrace()
 		ctx := diag.WithTrace(context.Background(), tr)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, loopSrv.URL, nil)
 		resp, err := loopClient.Do(req)
@@ -136,7 +136,8 @@ func TestHTTPPoliciesAndTraceHeader(t *testing.T) {
 			t.Fatalf("expected ErrSecretNotFound, got %v", err)
 		}
 		tomlDir := t.TempDir()
-		tomlFile, tomlTarget := filepath.Join(tomlDir, "local.toml"), filepath.Join(tomlDir, "from_toml")
+		tomlFile := filepath.Join(tomlDir, "local.toml")
+		tomlTarget := filepath.Join(tomlDir, "from_toml")
 		mustDo(t, os.WriteFile(tomlFile, []byte("[studio]\ndata_dir = \""+filepath.ToSlash(tomlTarget)+"\"\n"), 0o600))
 		t.Setenv("WORKBENCH_DATA_DIR", "")
 		res1, err := external.ResolveDataDir("", tomlFile)
@@ -152,10 +153,7 @@ func TestHTTPPoliciesAndTraceHeader(t *testing.T) {
 }
 
 func TestStartProcGroupKillAndStderrRing(t *testing.T) {
-	pyPath, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not found")
-	}
+	pyPath := findTestPython(t)
 	dir := t.TempDir()
 	childPidFile := filepath.Join(dir, "child.pid")
 	script := `
@@ -206,10 +204,7 @@ time.sleep(60)
 }
 
 func TestWorkerClientJSONRPCAndNotifications(t *testing.T) {
-	pyPath, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not found")
-	}
+	pyPath := findTestPython(t)
 	dir := t.TempDir()
 	stream, err := diag.OpenStream(dir, diag.StreamLimits{})
 	mustOKf(t, err, "OpenStream: %v", err)
@@ -309,10 +304,7 @@ for line in sys.stdin:
 }
 
 func TestWorkerCrashUnblocksConcurrentCallsAndPrompts(t *testing.T) {
-	pyPath, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not found")
-	}
+	pyPath := findTestPython(t)
 	dir := t.TempDir()
 	workerScript := filepath.Join(dir, "crash_worker.py")
 	scriptBody := `
@@ -331,7 +323,8 @@ for line in sys.stdin:
 	wc, err := external.StartWorker(context.Background(), external.WorkerSpec{Name: "crash", Path: pyPath, Args: []string{"-u", workerScript}}, nil)
 	mustOKf(t, err, "StartWorker: %v", err)
 	promptEntered := make(chan struct{})
-	errCh1, errCh2 := make(chan error, 1), make(chan error, 1)
+	errCh1 := make(chan error, 1)
+	errCh2 := make(chan error, 1)
 	go func() {
 		errCh1 <- wc.Call(context.Background(), "block.prompt", nil, nil, &external.WorkerHooks{
 			OnPrompt: func(pctx context.Context, _ contract.InteractivePrompt) (string, error) {
@@ -357,30 +350,76 @@ for line in sys.stdin:
 	mustDoFmt(t, wc.Close(), "Close after crash: %v")
 }
 
+func findTestPython(t *testing.T) string {
+	t.Helper()
+	if envPy := strings.TrimSpace(os.Getenv("WORKBENCH_PYTHON")); envPy != "" {
+		if st, err := os.Stat(envPy); err == nil && !st.IsDir() {
+			return envPy
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if wd, err := os.Getwd(); err == nil {
+			dir := wd
+			for range 5 {
+				venvPy := filepath.Join(dir, ".venv", "Scripts", "python.exe")
+				if st, statErr := os.Stat(venvPy); statErr == nil && !st.IsDir() {
+					return venvPy
+				}
+				parent := filepath.Dir(dir)
+				if parent == dir {
+					break
+				}
+				dir = parent
+			}
+		}
+		for _, name := range []string{"python", "python3"} {
+			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+				if dir == "" || strings.Contains(strings.ToLower(dir), `\microsoft\windowsapps`) {
+					continue
+				}
+				cand := filepath.Join(dir, name+".exe")
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					return cand
+				}
+			}
+		}
+	} else if p, err := exec.LookPath("python3"); err == nil {
+		return p
+	} else if p, err := exec.LookPath("python"); err == nil {
+		return p
+	}
+	t.Skip("python not found")
+	return ""
+}
+
 func mustOKf(t testing.TB, err error, format string, args ...any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDo(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {
 		t.Fatalf(format, args...)
 	}
 }
+
 func failIfMsg(t testing.TB, cond bool, args ...any) {
 	t.Helper()
 	if cond {

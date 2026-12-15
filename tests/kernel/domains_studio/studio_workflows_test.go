@@ -1,18 +1,6 @@
 package domains_studio_test
 
 import (
-	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"reflect"
-	"slices"
-	"strings"
-	"testing"
-	"time"
-
 	"comfy-workbench/internal/adapter/llm"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/catalog"
@@ -24,6 +12,17 @@ import (
 	"comfy-workbench/internal/external"
 	"comfy-workbench/internal/store"
 	"comfy-workbench/internal/work"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
 )
 
 type stubLinter struct{ redacted map[string]bool }
@@ -144,7 +143,8 @@ func TestWorkflowModesGoldenParityAndRealWorkflowCompilation(t *testing.T) {
 		t.Fatalf("expected WORKFLOW_MODES_AMBIGUOUS, got %v", ambErr)
 	}
 	objInfo := &stubObjectInfo{info: map[string]any{"CheckpointLoaderSimple": map[string]any{"input": map[string]any{"required": map[string]any{"ckpt_name": []any{[]any{"noobai_vpred.safetensors", "cunnylite_ex.safetensors"}}}}}}}
-	env, ctx := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), objInfo), context.Background()
+	env := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), objInfo)
+	ctx := context.Background()
 	listRaw, err := env.cat.Dispatch(ctx, auth.OwnerCaller(), "ui", "workflows.list", json.RawMessage(`{}`))
 	mustOKf(t, err, "workflows.list: %v", err)
 	var listed struct {
@@ -156,10 +156,20 @@ func TestWorkflowModesGoldenParityAndRealWorkflowCompilation(t *testing.T) {
 		detail, err := env.wfSvc.WorkflowDetail(ctx, wfName)
 		failIf(t, err != nil || len(detail.Controls) == 0 || len(detail.ModeInputs) == 0 || len(detail.OutputNodes) == 0, "WorkflowDetail(%s): %+v (%v)", wfName, detail, err)
 		hasCkpt := false
+		hasPrimary := false
+		hasAdvanced := false
 		for _, c := range detail.Controls {
+			failIf(t, strings.Contains(c.NodeID, ":"), "leaked flattened subgraph control in %s: %+v", wfName, c)
+			failIf(t, strings.TrimSpace(c.Label) == "" || strings.TrimSpace(c.LabelEn) == "", "missing localized label on control in %s: %+v", wfName, c)
+			if c.Advanced {
+				hasAdvanced = true
+			} else {
+				hasPrimary = true
+			}
 			hasCkpt = hasCkpt || (c.BindingKey == "checkpoint" && slices.Contains(c.Choices, "noobai_vpred.safetensors"))
 		}
 		failIf(t, !hasCkpt, "expected checkpoint control in %s enriched from objectInfo", wfName)
+		failIf(t, !hasPrimary || !hasAdvanced, "expected both primary and advanced controls in %s (primary=%v advanced=%v)", wfName, hasPrimary, hasAdvanced)
 		seed := int64(424242)
 		plan, err := env.wfSvc.CompileWorkflow(ctx, contract.WorkflowCompileRequest{WorkflowName: wfName, Positive: "1girl, masterpiece", Negative: "lowres", Seed: &seed, InputAssets: map[string]string{"scene": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}, Overrides: map[string]any{"enable_img2img": true, "enable_upscale": false, "face_enabled": false, "controlnet_enabled": false, "ipadapter_enabled": false, "wash_enabled": false, "steps": 24, "cfg": 4.5, "checkpoint": "noobai_vpred.safetensors"}})
 		failIf(t, err != nil || plan.Seed != seed || len(plan.PromptGraph) == 0 || len(plan.Uploads) == 0, "CompileWorkflow(%s): err=%v uploads=%d", wfName, err, len(plan.Uploads))
@@ -179,7 +189,8 @@ func TestWorkflowModesGoldenParityAndRealWorkflowCompilation(t *testing.T) {
 		t.Fatalf("expected PrimitiveNode literal 777 folded, got %#v", got)
 	}
 	func() {
-		env, ctx := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), nil), context.Background()
+		env := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), nil)
+		ctx := context.Background()
 		presetSaved, err := env.wfSvc.SavePreset(ctx, contract.PromptBasePreset{ID: "prs-anime", Title: "Anime Base", StyleTokens: []contract.TagToken{{ID: "p1", Raw: "masterpiece", Enabled: true}, {ID: "p2", Raw: "cel shading", Enabled: true}}, NegativeTokens: []contract.TagToken{{ID: "pn1", Raw: "worst quality", Enabled: true}}, StyleLora: &contract.ModelSlot{Name: "preset_style.safetensors", Strength: 0.65}}, "")
 		mustOK(t, err, err)
 		colSaved, err := env.wfSvc.SaveCollection(ctx, contract.PromptCollection{
@@ -224,7 +235,9 @@ func TestWorkflowModesGoldenParityAndRealWorkflowCompilation(t *testing.T) {
 			_, _ = w.Write([]byte(`{"model":"gpt-tagger","choices":[{"message":{"role":"assistant","content":"{\"triggers\":[\"noob_trigger\"],\"style\":[\"watercolor\"],\"character\":[\"1girl\"],\"wardrobe\":[\"cape\"],\"pose\":[\"standing\"],\"environment\":[\"forest\"],\"lighting\":[\"rim_light\"],\"composition\":[\"cowboy_shot\"],\"negative\":[\"blurry\"]}"}}]}`))
 		}))
 		defer llmSrv.Close()
-		enabled, apiKey, modelName := true, "sk-studio-secret", "gpt-tagger"
+		enabled := true
+		apiKey := "sk-studio-secret"
+		modelName := "gpt-tagger"
 		if sv, uErr := env.wfSvc.UpdateLLMSettings(ctx, true, workflows.LLMSettingsUpdateInput{Enabled: &enabled, Endpoint: &llmSrv.URL, Model: &modelName, APIKey: &apiKey}); uErr != nil || !sv.HasAPIKey {
 			t.Fatalf("UpdateLLMSettings: %+v (%v)", sv, uErr)
 		}

@@ -2,6 +2,10 @@ package domains_compute_test
 
 import (
 	"archive/tar"
+	"comfy-workbench/internal/adapter/colab"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -16,11 +20,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/adapter/colab"
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 func TestColabTunnelContextCancelZeroGoroutineLeaksAndAlreadyActive429Recovery(t *testing.T) {
@@ -38,7 +37,8 @@ func TestColabTunnelContextCancelZeroGoroutineLeaksAndAlreadyActive429Recovery(t
 		tmpDir := t.TempDir()
 		marker := filepath.Join(tmpDir, "fail_already_active")
 		mustDo(t, os.WriteFile(marker, []byte("1"), 0o600))
-		proxyPy, script := filepath.Join(tmpDir, "proxy.py"), strings.Join([]string{
+		proxyPy := filepath.Join(tmpDir, "proxy.py")
+		script := strings.Join([]string{
 			"import os, socket, sys, threading", "marker = sys.argv[1]", "target = sys.argv[2]", "if os.path.exists(marker):", "    sys.stderr.write('colab proxy error: ssh slot already-active (limit reached)\\n')", "    sys.stderr.flush()", "    sys.exit(1)", "host, port = target.split(':')", "sock = socket.create_connection((host, int(port)))", "def c2s():", "    while True:", "        d = sys.stdin.buffer.read1(4096)", "        if not d:",
 			"            try: sock.shutdown(socket.SHUT_WR)", "            except OSError: pass", "            return", "        sock.sendall(d)", "t = threading.Thread(target=c2s, daemon=True)", "t.start()", "try:", "    while True:", "        d = sock.recv(4096)", "        if not d: break", "        sys.stdout.buffer.write(d)", "        sys.stdout.buffer.flush()", "except OSError:", "    pass",
 		}, "\n")
@@ -157,30 +157,35 @@ func mustOK(t testing.TB, err error, args ...any) {
 		t.Fatal(append([]any{err}, args...)...)
 	}
 }
+
 func mustOKf(t testing.TB, err error, format string, args ...any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDo(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {
 		t.Fatalf(format, args...)
 	}
 }
+
 func failIfMsg(t testing.TB, cond bool, args ...any) {
 	t.Helper()
 	if cond {

@@ -2,6 +2,10 @@ package e2e_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/host"
+	"comfy-workbench/internal/store"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,11 +16,6 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/host"
-	"comfy-workbench/internal/store"
 )
 
 type extraSchemaModule struct{}
@@ -29,7 +28,8 @@ func (extraSchemaModule) Wire(_ *host.Runtime) error { return nil }
 
 func TestFoundationEndToEnd(t *testing.T) {
 	func() {
-		start, dataDir := time.Now(), t.TempDir()
+		start := time.Now()
+		dataDir := t.TempDir()
 		ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
 		defer cancel()
 		hp := startHostSubprocess(t, dataDir)
@@ -52,7 +52,8 @@ func TestFoundationEndToEnd(t *testing.T) {
 				err  string
 			}{c, o, e}
 		}()
-		approved, approveDeadline := false, time.After(5*time.Second)
+		approved := false
+		approveDeadline := time.After(5 * time.Second)
 		for !approved {
 			if strings.Contains(hp.stdout.String(), "Approve? [y/N]:") {
 				if _, err := hp.stdin.Write([]byte("y\n")); err != nil {

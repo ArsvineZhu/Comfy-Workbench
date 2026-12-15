@@ -1,31 +1,27 @@
-import { useCallback } from "react";
 import type { LintDiagnostic, LintRule } from "@comfy-workbench/protocol";
-import { isWorkbenchError } from "../../../infra/ipc";
-import { useI18n } from "../../../infra/i18n";
-
-export type StudioTranslateFn = (key: string, fallback: string, params?: Record<string, string | number>) => string;
-
-function interpolateParams(text: string, params?: Record<string, string | number>): string {
-  if (!params) return text;
-  return text.replace(/\{(\w+)\}/g, (_, token: string) =>
-    params[token] !== undefined ? String(params[token]) : `{${token}}`,
-  );
-}
+import { isWorkbenchError, mediaUrl } from "../../../infra/ipc";
+import { useI18n, type Locale, type MessageKey, type Translate } from "../../../infra/i18n";
 
 export function useStudioText(): {
-  readonly locale: "zh-CN" | "en-US";
-  readonly t: (key: string, params?: Record<string, string | number>) => string;
-  readonly tr: StudioTranslateFn;
+  readonly locale: Locale;
+  readonly t: Translate;
 } {
   const { locale, t } = useI18n();
-  const tr: StudioTranslateFn = useCallback(
-    (key, fallback, params) => {
-      const resolved = t(key, params);
-      return resolved && resolved !== key ? resolved : interpolateParams(fallback, params);
-    },
-    [t],
-  );
-  return { locale, t, tr };
+  return { locale, t };
+}
+
+export function resolveLivePreviewUrl(
+  previewSha: string | null | undefined,
+  fallbackVariant: "blob" | "thumb" = "blob",
+): string | null {
+  if (!previewSha) return null;
+  const trimmed = previewSha.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("preview:")) {
+    const id = trimmed.slice("preview:".length);
+    return id ? `/_wb/media/preview/${encodeURIComponent(id)}` : null;
+  }
+  return mediaUrl(fallbackVariant, trimmed);
 }
 
 export function formatWorkbenchErrorMessage(err: unknown): string {
@@ -53,27 +49,46 @@ export function shortModelLabel(rawPath: string | undefined): string {
   return filename.replace(/\.(?:safetensors|ckpt|pt|pth|bin)$/i, "");
 }
 
-export function formatProvenanceLayer(
-  layer: string,
-  tr: StudioTranslateFn,
-): string {
+export function outputStageMessageKey(rawStage: string): MessageKey {
+  switch (rawStage.trim().toLowerCase()) {
+    case "final":
+      return "prompts.output.final";
+    case "hires":
+    case "refined":
+    case "upscale":
+    case "upscaled":
+      return "prompts.output.refined";
+    case "base":
+      return "prompts.output.base";
+    case "pose":
+      return "prompts.output.pose";
+    case "wash":
+      return "prompts.output.wash";
+    case "saved":
+      return "prompts.output.saved";
+    default:
+      return "prompts.output.preview";
+  }
+}
+
+export function formatProvenanceLayer(layer: string, t: Translate): string {
   switch (layer) {
     case "preset":
-      return tr("studio.basePreset", "Preset");
+      return t("studio.basePreset");
     case "shared":
     case "collection":
-      return tr("studio.collectionScope", "Collection");
+      return t("studio.collectionScope");
     case "scene":
-      return tr("studio.sceneScope", "Scene");
+      return t("studio.sceneScope");
     default:
-      return tr("studio.workflowDefault", "Default");
+      return t("studio.workflowDefault");
   }
 }
 
 export function formatDiagnosticDescription(
   diag: LintDiagnostic,
   rulesById: ReadonlyMap<string, LintRule>,
-  tr: StudioTranslateFn,
+  t: Translate,
 ): string {
   const firstTag = diag.tags[0] ?? "";
   const joinedTags = diag.tags.join(", ");
@@ -86,39 +101,111 @@ export function formatDiagnosticDescription(
   }
   switch (diag.code) {
     case "UNBALANCED_BRACKETS":
-      return tr("studio.unbalancedTagDiagnostic", "Unbalanced brackets: {tag}", { tag: firstTag });
+      return t("studio.unbalancedTagDiagnostic", { tag: firstTag });
     case "EMPTY_WEIGHT_GROUP":
-      return tr("studio.emptyWeightGroup", "Empty weight group: {tag}", { tag: firstTag });
+      return t("studio.emptyWeightGroup", { tag: firstTag });
     case "INVALID_WEIGHT_SYNTAX":
-      return tr("studio.invalidWeightSyntax", "Invalid weight syntax: {tag}", { tag: firstTag });
+      return t("studio.invalidWeightSyntax", { tag: firstTag });
     case "DUPLICATE_POSITIVE_TAG":
     case "DUPLICATE_NEGATIVE_TAG":
-      return tr("studio.duplicateTagDiagnostic", "Duplicate tag ({count} occurrences): {tag}", { count: diag.tokenIds?.length ?? 2, tag: firstTag });
+      return t("studio.duplicateTagDiagnostic", {
+        count: diag.tokenIds?.length ?? 2,
+        tag: firstTag,
+      });
     case "CROSS_POLARITY_TAG":
-      return tr("studio.polarityDiagnostic", "Present in both positive and negative prompts: {tag}", { tag: firstTag });
+      return t("studio.polarityDiagnostic", { tag: firstTag });
     case "MUTUALLY_EXCLUSIVE":
-      return tr("studio.mutuallyExclusiveDiagnostic", "Mutually exclusive tags active together: {tags}", { tags: joinedTags });
+      return t("studio.mutuallyExclusiveDiagnostic", { tags: joinedTags });
     case "CONTRADICTION":
-      return tr("studio.contradictionDiagnostic", "Contradictory tags active together: {tags}", { tags: joinedTags });
+      return t("studio.contradictionDiagnostic", { tags: joinedTags });
     case "UNKNOWN_TAG":
       if (diag.suggestions && diag.suggestions.length > 0) {
-        return tr("studio.unknownWithSuggestions", "Unknown tag “{tag}”. Did you mean: {suggestions}?", { tag: firstTag, suggestions: diag.suggestions.slice(0, 3).join(", ") });
+        return t("studio.unknownWithSuggestions", {
+          tag: firstTag,
+          suggestions: diag.suggestions.slice(0, 3).join(", "),
+        });
       }
-      return tr("studio.unknownWithAllowlist", "Unknown tag “{tag}” (can be added to the allowlist)", { tag: firstTag });
+      return t("studio.unknownWithAllowlist", { tag: firstTag });
     default:
       return joinedTags ? `${diag.code}: ${joinedTags}` : diag.code;
   }
 }
 
-export async function copyToClipboardSafe(text: string): Promise<boolean> {
-  if (!text) return false;
-  try {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback ignored in restricted environments.
+export interface ExtractedImagePrompts {
+  readonly positive: string;
+  readonly negative: string;
+  readonly parameters: ReadonlyArray<readonly [string, string]>;
+}
+
+function parseA1111TextChunk(raw: string): ExtractedImagePrompts {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  let negIdx = -1;
+  let paramsIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (negIdx < 0 && line.startsWith("Negative prompt:")) negIdx = i;
+    if (paramsIdx < 0 && /^(?:Steps|Seed|Sampler|Model|Size)\s*:/i.test(line)) paramsIdx = i;
   }
-  return false;
+  const posEnd = negIdx >= 0 ? negIdx : paramsIdx >= 0 ? paramsIdx : lines.length;
+  const positive = lines.slice(0, posEnd).join("\n").trim();
+  let negative = "";
+  if (negIdx >= 0) {
+    const negEnd = paramsIdx > negIdx ? paramsIdx : lines.length;
+    const negLines = lines.slice(negIdx, negEnd);
+    if (negLines[0]) {
+      negLines[0] = negLines[0].replace(/^Negative prompt:\s*/i, "");
+    }
+    negative = negLines.join("\n").trim();
+  }
+  const parameters: Array<readonly [string, string]> = [];
+  if (paramsIdx >= 0) {
+    const paramText = lines.slice(paramsIdx).join(", ");
+    for (const part of paramText.split(",")) {
+      const colon = part.indexOf(":");
+      if (colon > 0) {
+        const k = part.slice(0, colon).trim();
+        const v = part.slice(colon + 1).trim();
+        if (k && v) parameters.push([k, v]);
+      }
+    }
+  }
+  return { positive, negative, parameters };
+}
+
+export function extractPromptsFromMetadata(
+  meta: Record<string, unknown> | undefined,
+): ExtractedImagePrompts {
+  if (!meta) return { positive: "", negative: "", parameters: [] };
+  if (typeof meta["parameters"] === "string" && meta["parameters"].trim()) {
+    return parseA1111TextChunk(meta["parameters"]);
+  }
+  const positive = typeof meta["positive"] === "string" ? meta["positive"].trim() : "";
+  const negative = typeof meta["negative"] === "string" ? meta["negative"].trim() : "";
+  const parameters: Array<readonly [string, string]> = [];
+  for (const [k, v] of Object.entries(meta)) {
+    if (k === "positive" || k === "negative" || k === "prompt" || k === "workflow") continue;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      const str = String(v).trim();
+      if (str) parameters.push([k, str]);
+    }
+  }
+  if (!positive && meta["prompt"] && typeof meta["prompt"] === "object") {
+    const texts: string[] = [];
+    for (const node of Object.values(meta["prompt"] as Record<string, unknown>)) {
+      if (!node || typeof node !== "object") continue;
+      const inputs = (node as Record<string, unknown>)["inputs"];
+      if (inputs && typeof inputs === "object") {
+        const txt = (inputs as Record<string, unknown>)["text"];
+        if (typeof txt === "string" && txt.trim()) texts.push(txt.trim());
+      }
+    }
+    if (texts.length > 0) {
+      return {
+        positive: texts[0] ?? "",
+        negative: texts[1] ?? negative,
+        parameters,
+      };
+    }
+  }
+  return { positive, negative, parameters };
 }

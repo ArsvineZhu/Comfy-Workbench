@@ -76,15 +76,19 @@ def _cluster(
     rgb_sums: NDArray[np.float64], weights: NDArray[np.float64], count: int, total_weight: float
 ) -> tuple[PaletteEntry, ...]:
     lab = rgb_to_oklab(rgb_sums / weights[:, None])
-    centers, nearest = [lab[int(weights.argmax())]], np.full(len(weights), np.inf)
+    centers = [lab[int(weights.argmax())]]
+    nearest = np.full(len(weights), np.inf)
     while len(centers) < count:
         nearest = np.minimum(nearest, np.square(lab - centers[-1]).sum(axis=1))
         scores = nearest * weights
         if scores[idx := int(scores.argmax())] < 1e-12:
             break
         centers.append(lab[idx])
-    centroids, size, w_lab = np.stack(centers), len(centers), lab * weights[:, None]
-    assign, mass = np.zeros(len(weights), dtype=np.intp), np.zeros(size, dtype=np.float64)
+    centroids = np.stack(centers)
+    size = len(centers)
+    w_lab = lab * weights[:, None]
+    assign = np.zeros(len(weights), dtype=np.intp)
+    mass = np.zeros(size, dtype=np.float64)
     for it in range(1, 10):
         assign = np.square(lab[:, None, :] - centroids).sum(axis=2).argmin(axis=1)
         mass = cast("NDArray[np.float64]", np.bincount(assign, weights=weights, minlength=size))
@@ -102,22 +106,28 @@ def _cluster(
 def analyze_image(
     image: Image.Image, *, threshold: float, color_count: int, mask: SubjectMask | None = None
 ) -> ColorAnalysis:
-    ct, cc = min(max(threshold, 0.05), 0.95), min(max(color_count, 2), 8)
-    rgba = ImageOps.exif_transpose(image).convert("RGBA")
+    ct = min(max(threshold, 0.05), 0.95)
+    cc = min(max(color_count, 2), 8)
+    rgba = (ImageOps.exif_transpose(image) or image).convert("RGBA")
     w, h = rgba.size
     px = np.asarray(rgba, dtype=np.uint8).reshape(-1, 4)
-    rgb, alpha = px[:, :3], px[:, 3].astype(np.float64) / 255.0
+    rgb = px[:, :3]
+    alpha = px[:, 3].astype(np.float64) / 255.0
     if (vis := float(alpha.sum())) <= 0:
         raise ValueError("The image has no visible pixels.")
-    avg, sel_area = _round_rgb(alpha @ rgb / vis), vis
+    avg = _round_rgb(alpha @ rgb / vis)
+    sel_area = vis
     if mask is None:
         pos = alpha > 0
-        rgb, weights = rgb[pos], alpha[pos]
+        rgb = rgb[pos]
+        weights = alpha[pos]
     else:
         conf = mask.sample_grid(w, h).ravel()
         sel = (alpha > 0) & (conf >= ct)
-        rgb, sel_a = rgb[sel], alpha[sel]
-        sel_area, weights = float(sel_a.sum()), sel_a * conf[sel]
+        rgb = rgb[sel]
+        sel_a = alpha[sel]
+        sel_area = float(sel_a.sum())
+        weights = sel_a * conf[sel]
     if (tw := float(weights.sum())) <= 0:
         raise ValueError("The mask selects no visible subject pixels.")
     r, g, b = rgb.astype(np.int32).T >> 3

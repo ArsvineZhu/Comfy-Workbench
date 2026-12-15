@@ -1,159 +1,130 @@
 import { useState } from "react";
-import type { ProposalDiff, ProposalView } from "@comfy-workbench/protocol";
-import { Check, Eye, Sparkles, X } from "lucide-react";
-import { callOp } from "../../infra/ipc";
+import { Bot, Check, ChevronDown, ChevronRight, GitMerge, X } from "lucide-react";
+import type { ProposalView } from "@comfy-workbench/protocol";
 import { useI18n } from "../../infra/i18n";
+import { useOpQuery } from "../../infra/query";
 import { Badge, Button } from "../../ui";
-import { tx } from "./loraTypes";
 
-interface LoraProposalsBannerProps {
-  readonly projectName: string;
+export interface LoraProposalsBannerProps {
   readonly proposals: readonly ProposalView[];
   readonly busy: boolean;
-  readonly onMergeProposal: (id: string) => Promise<void>;
-  readonly onCloseProposal: (id: string) => Promise<void>;
+  readonly onMerge: (id: string) => Promise<void>;
+  readonly onClose: (id: string) => Promise<void>;
+  readonly onMergeAll: (ids: string[]) => Promise<void>;
+  readonly onCloseAll: (ids: string[]) => Promise<void>;
 }
 
 export function LoraProposalsBanner({
-  projectName,
   proposals,
   busy,
-  onMergeProposal,
-  onCloseProposal,
-}: LoraProposalsBannerProps): React.JSX.Element | null {
-  const { locale, t } = useI18n();
-  const [diffsById, setDiffsById] = useState<Record<string, ProposalDiff>>({});
-  const [loadingDiffId, setLoadingDiffId] = useState<string | null>(null);
+  onMerge,
+  onClose,
+  onMergeAll,
+  onCloseAll,
+}: LoraProposalsBannerProps) {
+  const { t } = useI18n();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const openForProject = proposals.filter(
-    (p) =>
-      p.status === "open" &&
-      p.resource.kind === "loraProject" &&
-      p.resource.id === projectName,
+  const diffQuery = useOpQuery(
+    "proposal.diff",
+    { id: expandedId ?? "" },
+    { enabled: Boolean(expandedId) },
   );
 
-  if (openForProject.length === 0) {
-    return null;
-  }
+  if (proposals.length === 0) return null;
 
-  const handleLoadDiff = async (proposalId: string) => {
-    if (diffsById[proposalId]) {
-      setDiffsById((prev) => {
-        const copy = { ...prev };
-        delete copy[proposalId];
-        return copy;
-      });
-      return;
-    }
-    setLoadingDiffId(proposalId);
-    try {
-      const diff = await callOp("proposal.diff", { id: proposalId });
-      setDiffsById((prev) => ({ ...prev, [proposalId]: diff }));
-    } finally {
-      setLoadingDiffId(null);
-    }
-  };
+  const allIds = proposals.map((p) => p.id);
 
   return (
-    <section className="lora-proposals-banner" data-testid="lora-proposals-banner">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className="lora-proposals" data-testid="lora-proposals-banner">
+      <div className="lora-proposals__head">
         <div className="flex items-center gap-2 text-xs font-semibold">
-          <Sparkles className="h-4 w-4 text-[var(--geist-blue)]" />
-          <span>{t("agent.proposalsCount", { count: openForProject.length })}</span>
-          <Badge variant="blue">loraProject:{projectName}</Badge>
+          <Bot className="h-4 w-4 text-[var(--geist-blue)]" />
+          <span>{t("agent.proposalsCount", { count: proposals.length })}</span>
         </div>
-        {openForProject.length > 1 ? (
-          <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy}
-              onClick={() => {
-                void (async () => {
-                  for (const item of openForProject) {
-                    await onMergeProposal(item.id);
-                  }
-                })();
-              }}
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>{tx(locale, "全部合并", "Merge All")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => {
-                void (async () => {
-                  for (const item of openForProject) {
-                    await onCloseProposal(item.id);
-                  }
-                })();
-              }}
-            >
-              <X className="h-3.5 w-3.5" />
-              <span>{tx(locale, "全部关闭", "Close All")}</span>
-            </Button>
-          </div>
-        ) : null}
+        <div className="flex items-center gap-1.5">
+          {proposals.length > 1 ? (
+            <>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => void onMergeAll(allIds)}
+              >
+                <GitMerge className="h-3.5 w-3.5" />
+                <span>{t("lora.propMergeAll")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void onCloseAll(allIds)}
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>{t("lora.propCloseAll")}</span>
+              </Button>
+            </>
+          ) : null}
+        </div>
       </div>
-      <div className="space-y-2">
-        {openForProject.map((prop) => {
-          const diff = diffsById[prop.id];
+
+      <div className="space-y-1.5">
+        {proposals.map((prop) => {
+          const isOpen = expandedId === prop.id;
           return (
-            <div
-              key={prop.id}
-              className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5 text-xs space-y-2"
-            >
+            <div key={prop.id} className="lora-proposals__item text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline">#{prop.number}</Badge>
-                  <strong>{prop.title || prop.op}</strong>
-                  {prop.tokenName ? (
-                    <span className="text-[var(--fg-muted)]">by {prop.tokenName}</span>
-                  ) : null}
-                  <span className="text-[var(--fg-secondary)]">{prop.summary}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="blue">#{prop.number}</Badge>
+                  <span className="font-semibold">{prop.title}</span>
+                  <span className="text-[var(--fg-muted)]">· {prop.tokenName}</span>
+                  <Badge variant="outline">{prop.op}</Badge>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={loadingDiffId === prop.id}
-                    onClick={() => void handleLoadDiff(prop.id)}
+                    onClick={() => setExpandedId(isOpen ? null : prop.id)}
                   >
-                    <Eye className="h-3 w-3" />
-                    <span>{tx(locale, "差异", "Diff")}</span>
+                    {isOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    <span>{t("lora.propDiff")}</span>
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={busy}
-                    onClick={() => void onCloseProposal(prop.id)}
+                    onClick={() => void onClose(prop.id)}
                   >
-                    <X className="h-3 w-3" />
-                    <span>{tx(locale, "关闭", "Close")}</span>
+                    <X className="h-3.5 w-3.5" />
+                    <span>{t("lora.propClose")}</span>
                   </Button>
                   <Button
                     size="sm"
                     variant="primary"
                     disabled={busy}
-                    onClick={() => void onMergeProposal(prop.id)}
+                    onClick={() => void onMerge(prop.id)}
                   >
-                    <Check className="h-3 w-3" />
-                    <span>{tx(locale, "合并提案", "Merge")}</span>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>{t("lora.propMerge")}</span>
                   </Button>
                 </div>
               </div>
-              {diff ? (
-                <div className="space-y-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2 font-mono text-[11px]">
-                  {diff.hasConflict ? (
-                    <Badge variant="red">{tx(locale, "基线版本冲突", "Revision Conflict")}</Badge>
-                  ) : null}
-                  {diff.entries.map((entry, idx) => (
-                    <div key={`${entry.field}-${idx}`} className="space-y-0.5">
-                      <div className="font-semibold text-[var(--fg-secondary)]">{entry.field}</div>
-                      <div className="text-[var(--geist-red)]">- {entry.before || "(empty)"}</div>
-                      <div className="text-[var(--geist-green)]">+ {entry.after || "(empty)"}</div>
+              {prop.summary ? (
+                <p className="text-[11px] text-[var(--fg-secondary)]">{prop.summary}</p>
+              ) : null}
+              {isOpen && diffQuery.data ? (
+                <div className="mt-1 space-y-1 rounded bg-[var(--bg-surface)] p-2 font-mono text-[11px]">
+                  <div className="text-[var(--fg-secondary)]">{diffQuery.data.summary}</div>
+                  {diffQuery.data.entries.map((entry, idx) => (
+                    <div key={`${idx}-${entry.field}`} className="flex flex-wrap gap-2">
+                      <span className="text-[var(--fg-muted)]">{entry.field}:</span>
+                      <span className="text-[var(--geist-blue)]">
+                        {JSON.stringify(entry.after)}
+                      </span>
                     </div>
                   ))}
                 </div>

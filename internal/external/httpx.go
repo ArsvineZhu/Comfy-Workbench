@@ -21,6 +21,7 @@ type HTTPOptions struct {
 	MaxRedirects                                           int
 	RequestTimeout, ConnectTimeout, ExternalConnectTimeout time.Duration
 }
+
 type traceTransport struct{ base *http.Transport }
 
 func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -30,13 +31,16 @@ func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return t.base.RoundTrip(cloned)
 }
+
 func (t *traceTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
+
 func posDur(v, def time.Duration) time.Duration {
 	if v > 0 {
 		return v
 	}
 	return def
 }
+
 func NewHTTP(policy HTTPPolicy, opts HTTPOptions) *http.Client {
 	maxRedirects := 5
 	if opts.MaxRedirects > 0 {
@@ -73,13 +77,16 @@ func NewHTTP(policy HTTPPolicy, opts HTTPOptions) *http.Client {
 		},
 	}
 }
+
 func sameOrigin(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	sa, sb := strings.ToLower(a.Scheme), strings.ToLower(b.Scheme)
+	sa := strings.ToLower(a.Scheme)
+	sb := strings.ToLower(b.Scheme)
 	return sa == sb && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a, sa) == effectivePort(b, sb)
 }
+
 func effectivePort(u *url.URL, scheme string) string {
 	if p := u.Port(); p != "" {
 		return p

@@ -7,10 +7,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	toml "github.com/pelletier/go-toml/v2"
 	"os"
 	"path/filepath"
 	"strings"
+
+	toml "github.com/pelletier/go-toml/v2"
 )
 
 //go:embed allow.toml
@@ -45,10 +46,12 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 func fatalConfig(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "archgate: "+format+"\n", args...)
 	os.Exit(2)
 }
+
 func readModulePath(goModPath string) (string, error) {
 	raw, err := os.ReadFile(goModPath)
 	if err != nil {
@@ -64,6 +67,7 @@ func readModulePath(goModPath string) (string, error) {
 	}
 	return "", fmt.Errorf("no module directive found in %s", goModPath)
 }
+
 func loadAllowConfig(rootDir, explicitPath string) (AllowConfig, error) {
 	raw := embeddedAllowTOML
 	target := cmp.Or(explicitPath, filepath.Join(rootDir, "tools", "archgate", "allow.toml"))

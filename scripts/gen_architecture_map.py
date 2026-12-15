@@ -68,12 +68,10 @@ def collect_frontend_domains(root: Path) -> list[tuple[str, int, str]]:
 
 
 def render_architecture_map(root: Path = ROOT) -> str:
-    go_pkgs, ops, tables, fe_domains = (
-        collect_go_packages(root),
-        collect_catalog_operations(root),
-        collect_sqlite_tables(root),
-        collect_frontend_domains(root),
-    )
+    go_pkgs = collect_go_packages(root)
+    ops = collect_catalog_operations(root)
+    tables = collect_sqlite_tables(root)
+    fe_domains = collect_frontend_domains(root)
     w_dir = root / "python/workbench_worker"
     py_workers = sorted(f.relative_to(root).as_posix() for f in w_dir.glob("*_worker.py")) if w_dir.is_dir() else []
     py_schemas = (

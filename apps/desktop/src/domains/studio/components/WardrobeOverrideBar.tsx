@@ -1,11 +1,20 @@
 import { Shirt } from "lucide-react";
 import type {
-  LintDiagnostic, LintRule, SceneOverride, TagEntry, TagToken, WardrobeMode,
+  LintDiagnostic,
+  LintRule,
+  SceneOverride,
+  TagEntry,
+  TagToken,
+  WardrobeMode,
 } from "@comfy-workbench/protocol";
 import { ExpandableField, SegmentedControl } from "../../../ui";
 import { appendUniqueTagTokens, canonicalTagName, splitCommaTags } from "../model/studioDocument";
 import { useStudioText } from "../model/studioText";
-import { SceneTokenDropZone, type MoveSceneTokenFn, type SceneTokenDestination } from "./SceneTokenDnd";
+import {
+  SceneTokenDropZone,
+  type MoveSceneTokenFn,
+  type SceneTokenDestination,
+} from "./SceneTokenDnd";
 import { TagQuickAddInput } from "./TagQuickAddInput";
 import { TokenChipPopover } from "./TokenChipPopover";
 
@@ -32,12 +41,13 @@ export function WardrobeOverrideBar({
   onChange,
   onMoveToken,
 }: WardrobeOverrideBarProps): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const modeOptions: ReadonlyArray<{ readonly value: WardrobeMode; readonly label: string }> = [
-    { value: "inherit", label: tr("studio.inheritMode", "Inherit defaults") },
-    { value: "patch", label: tr("studio.patchMode", "Add to wardrobe") },
-    { value: "replace", label: tr("studio.replaceMode", "Replace for scene") },
+    { value: "inherit", label: t("studio.inheritMode") },
+    { value: "patch", label: t("studio.patchMode") },
+    { value: "replace", label: t("studio.replaceMode") },
   ];
+
   const handleAddWardrobeTags = (raw: string, matched?: TagEntry) => {
     const additions = matched ? [raw] : splitCommaTags(raw);
     const nextTokens = appendUniqueTagTokens(override.wardrobeTokens, additions);
@@ -48,13 +58,18 @@ export function WardrobeOverrideBar({
       });
     }
   };
+
   const handleUpdateWardrobeToken = (tokenId: string, patch: Partial<TagToken>) => {
     onChange({
       ...override,
       wardrobeTokens: override.wardrobeTokens.map((tok) => {
         if (tok.id !== tokenId) return tok;
         const nextRedacted = patch.redacted !== undefined ? patch.redacted : tok.redacted;
-        const base: TagToken = { id: tok.id, raw: patch.raw ?? tok.raw, enabled: patch.enabled ?? tok.enabled };
+        const base: TagToken = {
+          id: tok.id,
+          raw: patch.raw ?? tok.raw,
+          enabled: patch.enabled ?? tok.enabled,
+        };
         return nextRedacted ? { ...base, redacted: true } : base;
       }),
     });
@@ -65,22 +80,27 @@ export function WardrobeOverrideBar({
       <div className="studio-section-card__header">
         <div className="studio-section-card__title-wrap">
           <Shirt className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
-          <span className="studio-section-card__title-static">{tr("studio.wardrobeLayer", "Scene wardrobe")}</span>
+          <span className="studio-section-card__title-static">{t("studio.wardrobeLayer")}</span>
         </div>
         <SegmentedControl
           size="sm"
           value={override.wardrobeMode}
           onValueChange={(nextMode) => onChange({ ...override, wardrobeMode: nextMode })}
           options={modeOptions}
-          aria-label={tr("studio.wardrobeMode", "Scene wardrobe mode")}
+          aria-label={t("studio.wardrobeMode")}
         />
       </div>
       {override.wardrobeMode === "inherit" ? (
         <div className="studio-wardrobe-hint">
-          <span>{tr("studio.inheritWardrobeHint", "Uses the collection's default wardrobe.")}</span>
+          <span>{t("studio.inheritWardrobeHint")}</span>
           {sharedWardrobe.length > 0 ? (
             <span className="studio-wardrobe-inherited-preview">
-              ({sharedWardrobe.filter((t) => t.enabled).map((t) => t.raw).join(", ")})
+              (
+              {sharedWardrobe
+                .filter((tok) => tok.enabled)
+                .map((tok) => tok.raw)
+                .join(", ")}
+              )
             </span>
           ) : null}
         </div>
@@ -110,12 +130,12 @@ export function WardrobeOverrideBar({
         </div>
       ) : null}
       {override.wardrobeMode !== "inherit" ? (
-        <ExpandableField label={tr("studio.addWardrobeTag", "Add wardrobe tag")}>
+        <ExpandableField label={t("studio.addWardrobeTag")}>
           <TagQuickAddInput
             placeholder={
               override.wardrobeMode === "replace"
-                ? tr("studio.replaceWardrobeInput", "Enter replacement wardrobe tags…")
-                : tr("studio.appendWardrobeInput", "Enter additional wardrobe tags…")
+                ? t("studio.replaceWardrobeInput")
+                : t("studio.appendWardrobeInput")
             }
             onAddRaw={handleAddWardrobeTags}
           />

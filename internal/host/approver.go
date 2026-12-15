@@ -17,7 +17,8 @@ func (h *Host) StartTerminalApprover(ctx context.Context, stdin io.Reader, stdou
 		close(done)
 		return done
 	}
-	linesCh, eofCh := make(chan string, 16), make(chan struct{})
+	linesCh := make(chan string, 16)
+	eofCh := make(chan struct{})
 	go func() {
 		for sc := bufio.NewScanner(stdin); sc.Scan(); {
 			select {

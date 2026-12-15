@@ -17,6 +17,7 @@ const (
 type ProposableSpec struct {
 	Title, Summary func(in any) string
 }
+
 type Descriptor struct {
 	Name, Summary         string
 	Req                   auth.Requirement

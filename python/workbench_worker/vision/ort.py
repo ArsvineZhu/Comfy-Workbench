@@ -118,16 +118,12 @@ def create_session(
     sequential: bool = True,
     session_configs: dict[str, str] | None = None,
 ) -> tuple[OrtSession, list[str]]:
-    ort, providers, opts = (
-        _runtime(),
-        select_providers(prefer_gpu=prefer_gpu, allow_directml=allow_directml),
-        _runtime().SessionOptions(),
-    )
-    opts.intra_op_num_threads, opts.inter_op_num_threads, opts.enable_mem_pattern = (
-        intra_op_num_threads,
-        inter_op_num_threads,
-        enable_mem_pattern,
-    )
+    ort = _runtime()
+    providers = select_providers(prefer_gpu=prefer_gpu, allow_directml=allow_directml)
+    opts = _runtime().SessionOptions()
+    opts.intra_op_num_threads = intra_op_num_threads
+    opts.inter_op_num_threads = inter_op_num_threads
+    opts.enable_mem_pattern = enable_mem_pattern
     opts.graph_optimization_level = (
         ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         if graph_optimization == "all"

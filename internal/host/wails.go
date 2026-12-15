@@ -27,8 +27,12 @@ import (
 const fallbackIndexHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Comfy Workbench</title></head><body><div id="root"></div></body></html>`
 
 type DesktopConfig struct {
-	DataDir, LocalConfigPath, RepoRoot, DistDir string
-	Background, SelfCheck                       bool
+	DataDir         string
+	LocalConfigPath string
+	RepoRoot        string
+	DistDir         string
+	Background      bool
+	SelfCheck       bool
 }
 
 type BootStatusView struct {
@@ -53,7 +57,11 @@ func NewDesktopBridge(ctx context.Context, cfg DesktopConfig) *DesktopBridge {
 	if err != nil {
 		dir = strings.TrimSpace(cfg.DataDir)
 	}
-	h, startErr := Start(ctx, Options{DataDir: cfg.DataDir, LocalConfigPath: cfg.LocalConfigPath, RepoRoot: cfg.RepoRoot})
+	h, startErr := Start(ctx, Options{
+		DataDir:         cfg.DataDir,
+		LocalConfigPath: cfg.LocalConfigPath,
+		RepoRoot:        cfg.RepoRoot,
+	})
 	if startErr != nil {
 		apiErr := projectDesktopError(ctx, startErr)
 		return &DesktopBridge{dataDir: dir, bootErr: &apiErr}
@@ -82,7 +90,8 @@ func (b *DesktopBridge) SingleInstanceID() string {
 
 func (b *DesktopBridge) BindDialogs(pickFiles func(contract.FileDialogOpts) ([]string, error), pickDir func(string) (string, error)) {
 	b.mu.Lock()
-	b.pickFilesFn, b.pickDirFn = pickFiles, pickDir
+	b.pickFilesFn = pickFiles
+	b.pickDirFn = pickDir
 	b.mu.Unlock()
 }
 
@@ -96,7 +105,12 @@ func (b *DesktopBridge) BootStatus(ctx context.Context) BootStatusView {
 		apiErr = projectDesktopError(ctx, err)
 	}
 	return BootStatusView{
-		Status:    contract.HostStatus{Kind: contract.HostFailed, Build: contract.Build, DataDir: b.dataDir, Error: &apiErr},
+		Status: contract.HostStatus{
+			Kind:    contract.HostFailed,
+			Build:   contract.Build,
+			DataDir: b.dataDir,
+			Error:   &apiErr,
+		},
 		BootError: &apiErr,
 	}
 }
@@ -218,7 +232,11 @@ func (b *DesktopBridge) fallbackBootError() contract.APIError {
 }
 
 func ResolveStaticFS(cfg DesktopConfig) fs.FS {
-	dirs := []string{cfg.DistDir, filepath.Join(cfg.RepoRoot, "apps", "desktop", "dist"), filepath.Join("apps", "desktop", "dist")}
+	dirs := []string{
+		cfg.DistDir,
+		filepath.Join(cfg.RepoRoot, "apps", "desktop", "dist"),
+		filepath.Join("apps", "desktop", "dist"),
+	}
 	if exe, err := os.Executable(); err == nil {
 		d := filepath.Dir(exe)
 		dirs = append([]string{cfg.DistDir, filepath.Join(d, "dist"), filepath.Join(d, "apps", "desktop", "dist")}, dirs[1:]...)
@@ -264,8 +282,12 @@ func NewAssetHandler(staticFS fs.FS, bridge *DesktopBridge) http.Handler {
 			}
 			defer func() { _ = rc.Close() }()
 			cacheHdr := "private, max-age=31536000, immutable"
-			if variant == contract.MediaMask {
+			switch variant {
+			case contract.MediaMask:
 				cacheHdr = "private, no-cache"
+			case contract.MediaPreview:
+				cacheHdr = "no-store"
+			default:
 			}
 			w.Header().Set("Content-Type", mimeType)
 			w.Header().Set("Cache-Control", cacheHdr)
@@ -304,15 +326,38 @@ func parseMediaPath(rawPath string) (contract.MediaVariant, string, bool, bool) 
 	if !hasSlash || rawVariant == "" || err != nil || decodedID == "" || strings.Contains(decodedID, "..") || strings.ContainsAny(decodedID, `/\`) {
 		return "", "", true, false
 	}
-	v, valid := map[string]contract.MediaVariant{"blob": contract.MediaBlob, "original": contract.MediaBlob, "thumb": contract.MediaThumb, "mask": contract.MediaMask}[rawVariant]
-	return v, decodedID, true, valid
+	variantMap := map[string]contract.MediaVariant{
+		"blob":     contract.MediaBlob,
+		"original": contract.MediaBlob,
+		"thumb":    contract.MediaThumb,
+		"mask":     contract.MediaMask,
+		"preview":  contract.MediaPreview,
+	}
+	v, valid := variantMap[rawVariant]
+	if !valid {
+		return "", "", true, false
+	}
+	if v == contract.MediaPreview {
+		decodedID = strings.TrimSpace(strings.TrimPrefix(decodedID, "preview:"))
+		return contract.MediaPreview, decodedID, true, decodedID != ""
+	}
+	if previewToken, isPreview := strings.CutPrefix(decodedID, "preview:"); isPreview {
+		previewToken = strings.TrimSpace(previewToken)
+		return contract.MediaPreview, previewToken, true, previewToken != ""
+	}
+	return v, decodedID, true, true
 }
 
 var mediaErrorStatus = map[contract.ErrorCode]int{
-	contract.ErrNotFound: http.StatusNotFound, contract.ErrValidation: http.StatusBadRequest,
-	contract.ErrUnauthorized: http.StatusForbidden, contract.ErrForbidden: http.StatusForbidden, contract.ErrGrantRequired: http.StatusForbidden,
-	contract.ErrDataDirLocked: http.StatusServiceUnavailable, contract.ErrDataDirUnusable: http.StatusServiceUnavailable,
-	contract.ErrDataSchemaMismatch: http.StatusServiceUnavailable, contract.ErrHostBoot: http.StatusServiceUnavailable,
+	contract.ErrNotFound:           http.StatusNotFound,
+	contract.ErrValidation:         http.StatusBadRequest,
+	contract.ErrUnauthorized:       http.StatusForbidden,
+	contract.ErrForbidden:          http.StatusForbidden,
+	contract.ErrGrantRequired:      http.StatusForbidden,
+	contract.ErrDataDirLocked:      http.StatusServiceUnavailable,
+	contract.ErrDataDirUnusable:    http.StatusServiceUnavailable,
+	contract.ErrDataSchemaMismatch: http.StatusServiceUnavailable,
+	contract.ErrHostBoot:           http.StatusServiceUnavailable,
 }
 
 func statusForMediaError(err error) int {

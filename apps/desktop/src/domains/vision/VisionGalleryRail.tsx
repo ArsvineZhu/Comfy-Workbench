@@ -1,110 +1,180 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import {
+  Check,
+  CheckSquare,
+  FolderInput,
+  ImagePlus,
+  Images,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import type { AssetSummary, MediaPolicyMode } from "@comfy-workbench/protocol";
-import { Check, CheckSquare, FolderInput, ImagePlus, ShieldAlert, Square, Tags, Trash2 } from "lucide-react";
-import { mediaUrl } from "../../infra/ipc";
 import { useI18n } from "../../infra/i18n";
-import { Badge, Button, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, SafeImage, SearchInput, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui";
-import { ORIGIN_FILTERS, formatByteSize, safetyBadgeVariant, shortSha, shouldOccludeAsset, splitTagList, tx } from "./visionTypes";
+import { useOpMutation, useOpQuery } from "../../infra/query";
+import {
+  ActionTip,
+  Badge,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  SafeImage,
+  SearchInput,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+} from "../../ui";
+import { ORIGIN_FILTERS, shortSha, splitTagList } from "./visionTypes";
 
-interface VisionGalleryRailProps {
-  readonly assets: readonly AssetSummary[];
+export interface VisionGalleryRailProps {
+  readonly items: readonly AssetSummary[];
   readonly selectedSha: string | null;
-  readonly originFilter: string;
   readonly tagFilter: string;
+  readonly originFilter: string;
   readonly policyMode: MediaPolicyMode;
   readonly revealedShas: ReadonlySet<string>;
+  readonly galleryPickerOpen: boolean;
+  readonly importDialogOpen: boolean;
   readonly busy: boolean;
+  readonly onGalleryPickerOpenChange: (open: boolean) => void;
+  readonly onImportDialogOpenChange: (open: boolean) => void;
   readonly onSelectSha: (sha256: string) => void;
-  readonly onOriginFilterChange: (origin: string) => void;
-  readonly onTagFilterChange: (tag: string) => void;
-  readonly onTriggerFilePicker: () => void;
-  readonly onImportPaths: (paths: readonly string[], originKind: string) => Promise<void>;
-  readonly onBatchNsfwScan: (sha256s: readonly string[], preferGpu: boolean, usePixai: boolean) => Promise<void>;
-  readonly onBatchTagsUpdate: (
-    sha256s: readonly string[],
-    mode: "add" | "remove" | "clear",
-    tags: readonly string[],
-  ) => Promise<void>;
-  readonly onPurgeOrphans: () => Promise<void>;
+  readonly onTagFilterChange: (value: string) => void;
+  readonly onOriginFilterChange: (value: string) => void;
+  readonly onUploadFiles: (files: FileList | readonly File[]) => Promise<void>;
+  readonly onImportPaths: (paths: string[], originKind: string) => Promise<void>;
   readonly onDeleteAsset: (sha256: string, deleteBlob: boolean) => Promise<void>;
+  readonly onPurgeOrphans: () => Promise<void>;
+  readonly onBatchTags: (
+    sha256s: string[],
+    addTags: string[],
+    removeTags: string[],
+  ) => Promise<void>;
+  readonly onBatchNsfwScan: (sha256s: string[], usePixai: boolean) => Promise<void>;
 }
 
 export function VisionGalleryRail({
-  assets,
+  items,
   selectedSha,
-  originFilter,
   tagFilter,
+  originFilter,
   policyMode,
   revealedShas,
+  galleryPickerOpen,
+  importDialogOpen,
   busy,
+  onGalleryPickerOpenChange,
+  onImportDialogOpenChange,
   onSelectSha,
-  onOriginFilterChange,
   onTagFilterChange,
-  onTriggerFilePicker,
+  onOriginFilterChange,
+  onUploadFiles,
   onImportPaths,
-  onBatchNsfwScan,
-  onBatchTagsUpdate,
-  onPurgeOrphans,
   onDeleteAsset,
-}: VisionGalleryRailProps): React.JSX.Element {
-  const { locale, t } = useI18n();
-  const [multiMode, setMultiMode] = useState(false);
+  onPurgeOrphans,
+  onBatchTags,
+  onBatchNsfwScan,
+}: VisionGalleryRailProps) {
+  const { t } = useI18n();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [multiSelect, setMultiSelect] = useState(false);
   const [checkedShas, setCheckedShas] = useState<string[]>([]);
-  const [batchTagInput, setBatchTagInput] = useState("");
-  const [batchUsePixai, setBatchUsePixai] = useState(true);
-  const [importDialogOpen, setImportDialogOpen] = useState(false);
-  const [rawPathsText, setRawPathsText] = useState("");
-  const [importOrigin, setImportOrigin] = useState("imported");
-  const [deleteTargetSha, setDeleteTargetSha] = useState<string | null>(null);
-  const [deletePhysicalBlob, setDeletePhysicalBlob] = useState(false);
-  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
+  const [batchTagText, setBatchTagText] = useState("");
+  const [batchUsePixai, setBatchUsePixai] = useState(false);
+  const [pathDraft, setPathDraft] = useState({ rawPaths: "", originKind: "imported" });
+  const [deleteState, setDeleteState] = useState<{ sha: string | null; deleteBlob: boolean }>({
+    sha: null,
+    deleteBlob: false,
+  });
+  const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false);
 
-  const validChecked = checkedShas.filter((sha) => assets.some((a) => a.sha256 === sha));
+  const studioMediaQuery = useOpQuery(
+    "assets.studioMedia.list",
+    {},
+    { enabled: galleryPickerOpen },
+  );
+  const syncStudioMut = useOpMutation("assets.syncStudioMedia", {
+    invalidateDomains: ["assets"],
+  });
 
-  const toggleChecked = (sha256: string) => {
+  const checkedSet = new Set(checkedShas);
+
+  const toggleChecked = (sha: string) => {
     setCheckedShas((prev) =>
-      prev.includes(sha256) ? prev.filter((item) => item !== sha256) : [...prev, sha256],
+      prev.includes(sha) ? prev.filter((item) => item !== sha) : [...prev, sha],
     );
   };
 
-  const selectAllVisible = () => {
-    if (validChecked.length === assets.length) {
-      setCheckedShas([]);
-    } else {
-      setCheckedShas(assets.map((item) => item.sha256));
-    }
+  const handleBatchApply = async (mode: "add" | "remove") => {
+    if (checkedShas.length === 0) return;
+    const parsed = splitTagList(batchTagText);
+    if (parsed.length === 0) return;
+    await onBatchTags(checkedShas, mode === "add" ? parsed : [], mode === "remove" ? parsed : []);
+    setBatchTagText("");
   };
 
   const handleConfirmImportPaths = async () => {
-    const paths = rawPathsText
-      .split(/[\r\n]+/)
+    const paths = pathDraft.rawPaths
+      .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
-    if (paths.length === 0) {
-      return;
-    }
-    await onImportPaths(paths, importOrigin);
-    setRawPathsText("");
-    setImportDialogOpen(false);
+    if (paths.length === 0) return;
+    await onImportPaths(paths, pathDraft.originKind);
+    setPathDraft((prev) => ({ ...prev, rawPaths: "" }));
+    onImportDialogOpenChange(false);
   };
 
-  const handleRunBatchTag = async (mode: "add" | "remove" | "clear") => {
-    if (validChecked.length === 0) {
-      return;
-    }
-    const parsed = splitTagList(batchTagInput);
-    if (parsed.length === 0) {
-      return;
-    }
-    await onBatchTagsUpdate(validChecked, mode, parsed);
-    setBatchTagInput("");
-  };
+  const studioPickerItems = (studioMediaQuery.data?.items ?? [])
+    .filter((m): m is typeof m & { sha256: string } => Boolean(m.sha256))
+    .map((m) => ({
+      sha256: m.sha256,
+      label: m.name || m.relPath,
+      safety: undefined,
+    }));
+
+  const mergedPickerEntries = [
+    ...studioPickerItems,
+    ...items.map((a) => ({
+      sha256: a.sha256,
+      label: `${a.width}×${a.height}`,
+      safety: a.safety,
+    })),
+  ].filter((entry, idx, arr) => arr.findIndex((x) => x.sha256 === entry.sha256) === idx);
 
   return (
-    <aside className="vision-rail" aria-label={t("vision.savedAssets")}>
+    <aside className="vision-rail">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.currentTarget.files && e.currentTarget.files.length > 0) {
+            void onUploadFiles(e.currentTarget.files);
+            e.currentTarget.value = "";
+          }
+        }}
+      />
+
       <div className="vision-rail__controls">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant="primary" disabled={busy} onClick={onTriggerFilePicker}>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy}
+            onClick={() => fileInputRef.current?.click()}
+          >
             <ImagePlus className="h-3.5 w-3.5" />
             <span>{t("vision.pickImages")}</span>
           </Button>
@@ -112,292 +182,349 @@ export function VisionGalleryRail({
             size="sm"
             variant="secondary"
             disabled={busy}
-            onClick={() => setImportDialogOpen(true)}
+            onClick={() => onImportDialogOpenChange(true)}
           >
             <FolderInput className="h-3.5 w-3.5" />
-            <span>{tx(locale, "路径导入", "Import Path")}</span>
+            <span>{t("vision.importPathBtn")}</span>
           </Button>
           <Button
             size="sm"
-            variant={multiMode ? "secondary" : "outline"}
+            variant={multiSelect ? "secondary" : "outline"}
             onClick={() => {
-              setMultiMode((v) => !v);
+              setMultiSelect((prev) => !prev);
               setCheckedShas([]);
             }}
           >
-            {multiMode ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
-            <span>{tx(locale, "多选", "Select")}</span>
+            <CheckSquare className="h-3.5 w-3.5" />
+            <span>{t("vision.batchSelect")}</span>
           </Button>
         </div>
+
         <SearchInput
           value={tagFilter}
           onValueChange={onTagFilterChange}
-          placeholder={tx(locale, "按标签筛选素材…", "Filter assets by tag…")}
-          aria-label={tx(locale, "按标签筛选素材", "Filter assets by tag")}
+          placeholder={t("vision.filterTagPlaceholder")}
+          aria-label={t("vision.filterTagPlaceholder")}
         />
+
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <Select value={originFilter} onValueChange={onOriginFilterChange}>
-              <SelectTrigger aria-label={tx(locale, "来源筛选", "Origin filter")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ORIGIN_FILTERS.map((origin) => (
-                  <SelectItem key={origin} value={origin}>
-                    {origin === "all" ? tx(locale, "全部来源", "All Origins") : origin}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => setConfirmPurgeOpen(true)}
-            title={tx(locale, "清理无引用的孤儿图像与缩略图缓存", "Purge orphaned blobs and thumbnails")}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>{tx(locale, "清理孤儿", "GC")}</span>
-          </Button>
+          <Select value={originFilter} onValueChange={onOriginFilterChange}>
+            <SelectTrigger aria-label={t("vision.filterOriginAria")} className="flex-1">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ORIGIN_FILTERS.map((kind) => (
+                <SelectItem key={kind} value={kind}>
+                  {kind === "all" ? t("vision.filterAllOrigins") : kind}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <ActionTip text={t("vision.batchPurge")}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              aria-label={t("vision.batchPurge")}
+              onClick={() => setPurgeConfirmOpen(true)}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+            </Button>
+          </ActionTip>
         </div>
       </div>
-      {multiMode ? (
+
+      {multiSelect ? (
         <div className="vision-rail__batch-box">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">
-              {tx(locale, `已选 ${validChecked.length} / ${assets.length}`, `${validChecked.length} / ${assets.length} selected`)}
+              {checkedShas.length} / {items.length}
             </span>
-            <div className="flex items-center gap-1">
-              <Button size="sm" variant="ghost" onClick={selectAllVisible}>
-                {validChecked.length === assets.length
-                  ? tx(locale, "取消全选", "None")
-                  : tx(locale, "全选", "All")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || validChecked.length === 0}
-                onClick={() => void onBatchNsfwScan(validChecked, true, batchUsePixai)}
-              >
-                <ShieldAlert className="h-3 w-3" />
-                <span>{tx(locale, "批量扫描 NSFW", "Scan NSFW")}</span>
-              </Button>
-            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                setCheckedShas(
+                  checkedShas.length === items.length ? [] : items.map((a) => a.sha256),
+                )
+              }
+            >
+              {t("vision.batchSelect")}
+            </Button>
           </div>
-          <label className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
-            <input
-              type="checkbox"
-              checked={batchUsePixai}
-              onChange={(e) => setBatchUsePixai(e.currentTarget.checked)}
-            />
-            <span>{tx(locale, "启用 PixAI ONNX 标签精扫", "Use PixAI ONNX deep scan")}</span>
-          </label>
-          <div className="flex items-center gap-1">
-            <Input
-              value={batchTagInput}
-              onChange={(e) => setBatchTagInput(e.currentTarget.value)}
-              placeholder={tx(locale, "批量标签 (逗号分隔)…", "Batch tags (comma-separated)…")}
-              aria-label={tx(locale, "批量标签输入", "Batch tags input")}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy || validChecked.length === 0 || !batchTagInput.trim()}
-              onClick={() => void handleRunBatchTag("add")}
+              disabled={busy || checkedShas.length === 0}
+              onClick={() => void onBatchNsfwScan(checkedShas, batchUsePixai)}
             >
-              <Tags className="h-3 w-3" />
-              <span>{tx(locale, "批量添加", "+Tag")}</span>
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>{t("vision.batchScanNsfw")}</span>
+            </Button>
+            <div className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-secondary)]">
+              <Switch
+                checked={batchUsePixai}
+                onCheckedChange={setBatchUsePixai}
+                aria-label={t("vision.nsfwDeepScan")}
+              />
+              <span>PixAI</span>
+            </div>
+          </div>
+          <Input
+            value={batchTagText}
+            onChange={(e) => setBatchTagText(e.currentTarget.value)}
+            placeholder={t("vision.batchPlaceholder")}
+            aria-label={t("vision.batchAria")}
+          />
+          <div className="flex flex-wrap items-center gap-1">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || checkedShas.length === 0 || !batchTagText.trim()}
+              onClick={() => void handleBatchApply("add")}
+            >
+              {t("common.add")}
             </Button>
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || validChecked.length === 0 || !batchTagInput.trim()}
-              onClick={() => void handleRunBatchTag("remove")}
+              disabled={busy || checkedShas.length === 0 || !batchTagText.trim()}
+              onClick={() => void handleBatchApply("remove")}
             >
-              <span>{tx(locale, "批量屏蔽", "-Tag")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy || validChecked.length === 0 || !batchTagInput.trim()}
-              onClick={() => void handleRunBatchTag("clear")}
-            >
-              <span>{tx(locale, "清除覆盖", "Reset")}</span>
+              {t("common.delete")}
             </Button>
           </div>
         </div>
       ) : null}
-      {assets.length === 0 ? (
+
+      {items.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--fg-muted)]">
-          <p>{t("vision.emptyTitle")}</p>
-          <Button size="sm" variant="primary" disabled={busy} onClick={onTriggerFilePicker}>
+          <p className="font-medium text-[var(--fg-secondary)]">{t("vision.emptyTitle")}</p>
+          <Button size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
             {t("vision.emptyImport")}
           </Button>
         </div>
       ) : (
-        <div className="vision-rail__grid">
-          {assets.map((asset) => {
-            const isSelected = asset.sha256 === selectedSha;
-            const isChecked = validChecked.includes(asset.sha256);
-            const occluded = shouldOccludeAsset(
-              asset.safety,
-              policyMode,
-              revealedShas.has(asset.sha256),
-            );
-            const hiddenByPolicy = occluded && policyMode === "hide";
+        <div className="vision-rail__grid" role="listbox" aria-label={t("vision.savedAssets")}>
+          {items.map((item) => {
+            const isSelected = item.sha256 === selectedSha;
+            const isChecked = checkedSet.has(item.sha256);
             return (
               <div
-                key={asset.sha256}
-                className="vision-thumb-card"
-                data-selected={isSelected}
+                key={item.sha256}
+                role="option"
+                tabIndex={0}
+                aria-selected={isSelected}
+                data-selected={isSelected ? "true" : "false"}
+                className="vision-thumb-card group"
+                onClick={() =>
+                  multiSelect ? toggleChecked(item.sha256) : onSelectSha(item.sha256)
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    if (multiSelect) toggleChecked(item.sha256);
+                    else onSelectSha(item.sha256);
+                  }
+                }}
               >
-                {multiMode ? (
-                  <button
-                    type="button"
-                    className="vision-thumb-card__check"
-                    data-checked={isChecked}
-                    aria-label={tx(locale, `勾选 ${shortSha(asset.sha256)}`, `Select ${shortSha(asset.sha256)}`)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleChecked(asset.sha256);
-                    }}
-                  >
-                    {isChecked ? <Check className="h-3 w-3" /> : null}
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="w-full text-left"
-                  onClick={() => (multiMode ? toggleChecked(asset.sha256) : onSelectSha(asset.sha256))}
-                  aria-label={`Asset ${shortSha(asset.sha256, 12)}`}
-                >
-                  <div className="vision-thumb-card__media">
+                <div className="vision-thumb-card__media">
+                  {multiSelect ? (
+                    <span
+                      className="vision-thumb-card__check"
+                      data-checked={isChecked ? "true" : "false"}
+                    >
+                      {isChecked ? <Check className="h-3 w-3" /> : null}
+                    </span>
+                  ) : null}
+                  {item.blobMissing ? (
+                    <div className="flex h-full w-full items-center justify-center text-[11px] text-[var(--geist-red)]">
+                      !
+                    </div>
+                  ) : (
                     <SafeImage
-                      allowReveal={false}
-                      src={mediaUrl("thumb", asset.sha256)}
-                      alt={shortSha(asset.sha256, 12)}
+                      sha256={item.sha256}
+                      variant="thumb"
+                      safety={item.safety}
+                      policy={revealedShas.has(item.sha256) ? "show" : policyMode}
+                      allowReveal
+                      presentation="compact"
+                      alt={shortSha(item.sha256)}
                       loading="lazy"
-                      data-occluded={occluded}
-                      data-hidden-policy={hiddenByPolicy}
                       className="vision-thumb-card__img"
                     />
-                    {asset.blobMissing ? (
-                      <Badge variant="red" className="absolute bottom-1 left-1 text-[10px]">
-                        {tx(locale, "缺失文件", "Blob Missing")}
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <div className="vision-thumb-card__meta">
-                    <span>{shortSha(asset.sha256, 8)}</span>
-                    <Badge variant={safetyBadgeVariant(asset.safety.level)} className="text-[10px]">
-                      {asset.safety.level}
-                    </Badge>
-                  </div>
-                </button>
-                {isSelected && !multiMode ? (
-                  <div className="flex items-center justify-between border-t border-[var(--border-hairline)] px-1.5 py-1 text-[10px] text-[var(--fg-muted)]">
-                    <span>{formatByteSize(asset.sizeBytes)}</span>
-                    <button
-                      type="button"
-                      className="text-[var(--geist-red)] hover:underline"
-                      aria-label={tx(locale, "删除当前素材", "Delete selected asset")}
-                      onClick={() => {
-                        setDeletePhysicalBlob(false);
-                        setDeleteTargetSha(asset.sha256);
-                      }}
-                    >
-                      {t("common.delete")}
-                    </button>
-                  </div>
-                ) : null}
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t("vision.inspector.deleteAsset")}
+                    className="absolute top-1.5 right-1.5 z-10 hidden h-6 w-6 items-center justify-center rounded bg-[var(--glass-bg)] text-[var(--fg-secondary)] hover:text-[var(--geist-red)] group-hover:inline-flex"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDeleteState({ sha: item.sha256, deleteBlob: false });
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="vision-thumb-card__meta">
+                  <span className="truncate">{shortSha(item.sha256, 8)}</span>
+                  <span className="text-[10px] text-[var(--fg-muted)]">
+                    {item.width}×{item.height}
+                  </span>
+                </div>
               </div>
             );
           })}
         </div>
       )}
-      <Dialog open={importDialogOpen} onOpenChange={setImportDialogOpen}>
-        <DialogContent className="max-w-md space-y-3">
+
+      <Dialog open={galleryPickerOpen} onOpenChange={onGalleryPickerOpenChange}>
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>{tx(locale, "从本地路径流式导入素材", "Stream-Import Local Paths")}</DialogTitle>
-            <DialogDescription>
-              {tx(
-                locale,
-                "输入一个或多个本地图像文件或文件夹绝对路径（每行一个），由宿主直接计算 SHA-256 归档，零浏览器内存拷贝。",
-                "Enter one or more local image file or folder paths (one per line) for zero-copy SHA-256 archival.",
-              )}
-            </DialogDescription>
+            <DialogTitle className="flex items-center gap-2">
+              <Images className="h-4 w-4 text-[var(--geist-blue)]" />
+              <span>{t("vision.galleryTitle")}</span>
+            </DialogTitle>
+            <DialogDescription>{t("vision.savedAssets")}</DialogDescription>
+          </DialogHeader>
+          <div className="flex items-center justify-between gap-2 pb-1">
+            <Badge variant="outline">{mergedPickerEntries.length}</Badge>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={syncStudioMut.isPending}
+              onClick={() => syncStudioMut.mutate({ ingest: true })}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncStudioMut.isPending ? "animate-spin" : ""}`}
+              />
+              <span>{t("vision.syncStudio")}</span>
+            </Button>
+          </div>
+          <div className="grid max-h-[52vh] grid-cols-3 gap-2.5 overflow-y-auto sm:grid-cols-4">
+            {mergedPickerEntries.map((entry) => (
+              <button
+                key={entry.sha256}
+                type="button"
+                aria-label={entry.label}
+                className="vision-thumb-card"
+                data-selected={entry.sha256 === selectedSha ? "true" : "false"}
+                onClick={() => {
+                  onSelectSha(entry.sha256);
+                  onGalleryPickerOpenChange(false);
+                }}
+              >
+                <div className="vision-thumb-card__media">
+                  <SafeImage
+                    sha256={entry.sha256}
+                    variant="thumb"
+                    safety={entry.safety}
+                    policy={revealedShas.has(entry.sha256) ? "show" : policyMode}
+                    allowReveal={false}
+                    presentation="compact"
+                    alt={entry.label}
+                    className="vision-thumb-card__img"
+                  />
+                </div>
+                <div className="vision-thumb-card__meta">
+                  <span className="truncate">{entry.label}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={importDialogOpen} onOpenChange={onImportDialogOpenChange}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("vision.importPathTitle")}</DialogTitle>
+            <DialogDescription>{t("vision.tip")}</DialogDescription>
           </DialogHeader>
           <div className="space-y-2 text-xs">
             <textarea
               rows={4}
-              value={rawPathsText}
-              onChange={(e) => setRawPathsText(e.currentTarget.value)}
-              placeholder={tx(locale, "D:\\Datasets\\illust_01.png\nD:\\Datasets\\raw_folder", "/path/to/image.png\n/path/to/folder")}
-              aria-label={tx(locale, "本地路径列表", "Local file or directory paths")}
-              className="ui-input w-full p-2 font-mono text-xs"
+              value={pathDraft.rawPaths}
+              onChange={(e) => {
+                const val = e.currentTarget.value;
+                setPathDraft((prev) => ({ ...prev, rawPaths: val }));
+              }}
+              placeholder="/path/to/image.png"
+              aria-label={t("vision.importPathTitle")}
+              className="w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2 font-mono text-xs text-[var(--fg-primary)]"
             />
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--fg-secondary)]">{tx(locale, "来源标记", "Origin Kind")}</span>
-              <Input
-                value={importOrigin}
-                onChange={(e) => setImportOrigin(e.currentTarget.value)}
-                className="w-44"
-                aria-label="Origin kind"
-              />
+              <Select
+                value={pathDraft.originKind}
+                onValueChange={(val) => setPathDraft((prev) => ({ ...prev, originKind: val }))}
+              >
+                <SelectTrigger aria-label={t("vision.filterOriginAria")} className="w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="imported">{t("vision.originImported")}</SelectItem>
+                  <SelectItem value="generated">{t("vision.originGenerated")}</SelectItem>
+                  <SelectItem value="vision">{t("vision.originVision")}</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
-          <DialogFooter className="flex justify-end gap-2">
-            <Button size="sm" variant="outline" onClick={() => setImportDialogOpen(false)}>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => onImportDialogOpenChange(false)}>
               {t("common.cancel")}
             </Button>
             <Button
-              size="sm"
               variant="primary"
-              disabled={busy || !rawPathsText.trim()}
+              disabled={busy || !pathDraft.rawPaths.trim()}
               onClick={() => void handleConfirmImportPaths()}
             >
-              {tx(locale, "执行导入", "Import Paths")}
+              {t("vision.importPathBtn")}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <Dialog open={deleteTargetSha !== null} onOpenChange={(open) => !open && setDeleteTargetSha(null)}>
-        <DialogContent className="max-w-sm space-y-3">
+
+      <Dialog
+        open={deleteState.sha !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteState({ sha: null, deleteBlob: false });
+        }}
+      >
+        <DialogContent>
           <DialogHeader>
-            <DialogTitle>{tx(locale, "删除素材记录", "Delete Asset")}</DialogTitle>
+            <DialogTitle>{t("vision.inspector.deleteAsset")}</DialogTitle>
             <DialogDescription>
-              {tx(
-                locale,
-                `确认移除素材 ${deleteTargetSha ? shortSha(deleteTargetSha, 12) : ""}？`,
-                `Remove asset ${deleteTargetSha ? shortSha(deleteTargetSha, 12) : ""}?`,
-              )}
+              {deleteState.sha ? shortSha(deleteState.sha, 16) : ""}
             </DialogDescription>
           </DialogHeader>
-          <label className="flex items-center gap-2 text-xs text-[var(--fg-secondary)]">
-            <input
-              type="checkbox"
-              checked={deletePhysicalBlob}
-              onChange={(e) => setDeletePhysicalBlob(e.currentTarget.checked)}
+          <div className="flex items-center gap-2 text-xs text-[var(--fg-secondary)]">
+            <Switch
+              checked={deleteState.deleteBlob}
+              onCheckedChange={(checked) =>
+                setDeleteState((prev) => ({ ...prev, deleteBlob: checked }))
+              }
+              aria-label={t("vision.deleteAlsoBlob")}
             />
-            <span>{tx(locale, "同时物理删除底层内容寻址 Blob 文件", "Also delete physical CAS blob file")}</span>
-          </label>
-          <DialogFooter className="flex justify-end gap-2">
-            <Button size="sm" variant="outline" onClick={() => setDeleteTargetSha(null)}>
+            <span>{t("vision.deleteAlsoBlob")}</span>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => setDeleteState({ sha: null, deleteBlob: false })}
+            >
               {t("common.cancel")}
             </Button>
             <Button
-              size="sm"
               variant="destructive"
               disabled={busy}
               onClick={() => {
-                const target = deleteTargetSha;
-                setDeleteTargetSha(null);
-                if (target) {
-                  void onDeleteAsset(target, deletePhysicalBlob);
-                }
+                if (!deleteState.sha) return;
+                const target = deleteState.sha;
+                const withBlob = deleteState.deleteBlob;
+                setDeleteState({ sha: null, deleteBlob: false });
+                void onDeleteAsset(target, withBlob);
               }}
             >
               {t("common.delete")}
@@ -405,19 +532,18 @@ export function VisionGalleryRail({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
       <ConfirmDialog
-        open={confirmPurgeOpen}
-        onOpenChange={setConfirmPurgeOpen}
-        title={tx(locale, "清理孤儿 Blob 与缩略图", "Purge Orphaned Blobs & Thumbnails")}
-        description={tx(
-          locale,
-          "扫描内容寻址存储目录并移除未被任何素材、运行记录或训练集引用的孤儿文件。",
-          "Scan CAS storage and reclaim blobs and thumbnails unreferenced by any asset, run, or dataset.",
-        )}
-        confirmLabel={tx(locale, "立即清理", "Purge Orphans")}
+        open={purgeConfirmOpen}
+        onOpenChange={setPurgeConfirmOpen}
+        title={t("vision.batchPurge")}
+        description={t("vision.batchPurgeDesc")}
+        confirmLabel={t("vision.batchPurge")}
         variant="primary"
         busy={busy}
-        onConfirm={() => void onPurgeOrphans()}
+        onConfirm={() => {
+          void onPurgeOrphans().then(() => setPurgeConfirmOpen(false));
+        }}
       />
     </aside>
   );

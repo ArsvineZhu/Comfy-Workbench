@@ -1,3 +1,4 @@
+import type { ProposalInterceptResult } from "@comfy-workbench/protocol";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { isWorkbenchError } from "@/infra/ipc";
@@ -76,7 +77,72 @@ export function errorMessage(err: unknown): string {
   return String(err ?? "");
 }
 
+export function formatBinaryBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const gib = 1024 * 1024 * 1024;
+  const mib = 1024 * 1024;
+  if (bytes >= gib) return `${(bytes / gib).toFixed(2)} GiB`;
+  if (bytes >= mib) return `${(bytes / mib).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${Math.round(bytes)} B`;
+}
+
+export function formatWorkbenchError(err: unknown): { message: string; traceId?: string } {
+  if (isWorkbenchError(err)) {
+    const base = err.api.message?.trim() || err.api.code;
+    return {
+      message: err.api.suggestion ? `${base} (${err.api.suggestion})` : base,
+      traceId: err.api.traceId,
+    };
+  }
+  return { message: err instanceof Error ? err.message : String(err ?? "") };
+}
+
+export function isProposalIntercept(value: unknown): value is ProposalInterceptResult {
+  if (typeof value !== "object" || value === null) return false;
+  const rec = value as Record<string, unknown>;
+  return "proposal" in rec && !("sha256" in rec) && !("summary" in rec) && !("projectName" in rec);
+}
+
+export function blobToBase64(file: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const str = typeof reader.result === "string" ? reader.result : "";
+      const idx = str.indexOf(",");
+      resolve(idx >= 0 ? str.slice(idx + 1) : str);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+export interface DragPointBox {
+  readonly sx: number;
+  readonly sy: number;
+  readonly cx: number;
+  readonly cy: number;
+}
+
+export function toNormalizedPoint(el: Element | null, clientX: number, clientY: number) {
+  const rect = el?.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+  return {
+    x: Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)),
+    y: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)),
+  };
+}
+
+export function rectFromDrag(drag: DragPointBox) {
+  const x = Number(Math.min(drag.sx, drag.cx).toFixed(4));
+  const y = Number(Math.min(drag.sy, drag.cy).toFixed(4));
+  const w = Number(Math.abs(drag.cx - drag.sx).toFixed(4));
+  const h = Number(Math.abs(drag.cy - drag.sy).toFixed(4));
+  return { x, y, w, h };
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);

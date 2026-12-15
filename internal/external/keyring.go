@@ -8,10 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	gokeyring "github.com/zalando/go-keyring"
 	"os"
 	"path/filepath"
 	"sync"
+
+	gokeyring "github.com/zalando/go-keyring"
 )
 
 var ErrSecretNotFound = errors.New("secret not found")
@@ -30,6 +31,7 @@ func NewKeyring(dataDir string, ephemeralSecrets bool) *Keyring {
 	sum := sha256.Sum256([]byte(filepath.Clean(abs)))
 	return &Keyring{service: fmt.Sprintf("comfy-workbench-%x", sum[:6]), filePath: filepath.Join(abs, ".secrets.json"), fileOnly: ephemeralSecrets}
 }
+
 func (k *Keyring) Set(key, value string) error {
 	if key == "" {
 		return diag.NewFault(contract.ErrValidation, "secret key cannot be empty", nil)
@@ -49,6 +51,7 @@ func (k *Keyring) Set(key, value string) error {
 	m[key] = value
 	return k.writeFileLocked(m)
 }
+
 func (k *Keyring) Get(key string) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -74,6 +77,7 @@ func (k *Keyring) Get(key string) (string, error) {
 	}
 	return "", ErrSecretNotFound
 }
+
 func (k *Keyring) Delete(key string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -92,6 +96,7 @@ func (k *Keyring) Delete(key string) error {
 	delete(m, key)
 	return k.writeFileLocked(m)
 }
+
 func (k *Keyring) readFileLocked() (map[string]string, error) {
 	raw, err := os.ReadFile(k.filePath)
 	if err != nil {
@@ -112,6 +117,7 @@ func (k *Keyring) readFileLocked() (map[string]string, error) {
 	}
 	return m, nil
 }
+
 func (k *Keyring) writeFileLocked(m map[string]string) error {
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

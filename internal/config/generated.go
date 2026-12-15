@@ -37,25 +37,14 @@ type PreferencesAppearance struct {
 type PreferencesGeneration struct {
 	RunWaitTimeout          time.Duration
 	BatchProtectedThreshold int
-	HistoryPollInterval     time.Duration
-	HistoryPollTimeout      time.Duration
-	PreviewMetadataEvery    int
 }
 
 type PreferencesStudio struct {
 	ReferenceGallery PreferencesStudioReferenceGallery
-	Preview          PreferencesStudioPreview
 }
 
 type PreferencesStudioReferenceGallery struct {
 	Limit int
-}
-
-type PreferencesStudioPreview struct {
-	PaletteInterval time.Duration
-	SampleSide      int
-	HueFamilies     int
-	MaxColors       int
 }
 
 type PreferencesIntelligence struct {
@@ -75,11 +64,7 @@ type PreferencesCompute struct {
 	DefaultStageExtras     []string
 	DefaultStageDriveLoras bool
 	Local                  PreferencesComputeLocal
-	Colab                  PreferencesComputeColab
 	Stager                 PreferencesComputeStager
-	Tunnel                 PreferencesComputeTunnel
-	ProbeTimeout           time.Duration
-	CancelGrace            time.Duration
 }
 
 type PreferencesComputeLocal struct {
@@ -87,27 +72,8 @@ type PreferencesComputeLocal struct {
 	Port int
 }
 
-type PreferencesComputeColab struct {
-	GpuRetryAttempts int
-	GpuRetryDelay    time.Duration
-	AssignTimeout    time.Duration
-	QueryTimeout     time.Duration
-	MinFreeVramMib   int
-	UploadPartBytes  int64
-	ExecChunkBytes   int64
-}
-
 type PreferencesComputeStager struct {
-	FreeReserveBytes     int64
-	DirectThresholdBytes int64
-	StreamsPerFile       int
-}
-
-type PreferencesComputeTunnel struct {
-	StartupTimeout   time.Duration
-	ReadyTimeout     time.Duration
-	Max429Recoveries int
-	StderrTail       int
+	FreeReserveBytes int64
 }
 
 type PreferencesVision struct {
@@ -119,52 +85,30 @@ type PreferencesVision struct {
 }
 
 type PreferencesVisionNsfw struct {
-	ExplicitThreshold     float64
-	ExplicitCooccurMin    float64
-	SuggestiveCooccurMin  float64
-	RatingExplicitMin     float64
-	RatingQuestionableMin float64
-	Fast                  PreferencesVisionNsfwFast
-	KeywordsFile          string
-}
-
-type PreferencesVisionNsfwFast struct {
-	ExplicitScore   float64
-	TorsoRatioMin   float64
-	SuggestiveScore float64
-	SkinRatioMin    float64
-	SampleSide      int
+	ExplicitThreshold float64
 }
 
 type PreferencesVisionTagging struct {
-	RawThreshold     float64
 	GeneralThreshold float64
 }
 
 type PreferencesVisionWatermark struct {
 	ConfidenceMin float64
-	MaxRegions    int
 }
 
 type PreferencesVisionColors struct {
-	MaxColors       int
-	FamilyThreshold float64
-	Jnd             float64
+	MaxColors int
 }
 
 type PreferencesVisionWorker struct {
-	IdleTimeout   time.Duration
-	CvTimeout     time.Duration
-	ShutdownGrace time.Duration
+	IdleTimeout time.Duration
+	CvTimeout   time.Duration
 }
 
 type PreferencesLora struct {
 	Audit       PreferencesLoraAudit
-	Bucket      PreferencesLoraBucket
 	Train       PreferencesLoraTrain
 	Calibration PreferencesLoraCalibration
-	QuickTags   PreferencesLoraQuickTags
-	Progress    PreferencesLoraProgress
 	Cloud       PreferencesLoraCloud
 }
 
@@ -172,48 +116,23 @@ type PreferencesLoraAudit struct {
 	MinShortSideWarn     int
 	RecommendedShortSide int
 	MaxLongSide          int
-	DhashMaxDistance     int
 	CharQuotaWarnPct     float64
 	TagScoreStrong       float64
 	TagScoreWeak         float64
 	CleanedTagMin        int
 	CleanedTagMax        int
-	TopTagLimit          int
-}
-
-type PreferencesLoraBucket struct {
-	Area    int
-	MinSide int
-	MaxSide int
-	Step    int
 }
 
 type PreferencesLoraTrain struct {
 	Resolution    int
 	Seed          int
 	TextEncoderLr float64
-	VramLowMib    int
-	VramHighMib   int
-	VramUltraMib  int
 }
 
 type PreferencesLoraCalibration struct {
-	TargetLMean    float64
-	LTolerance     float64
-	AbCastWarn     float64
-	NightTagsFile  string
-	SunsetTagsFile string
-}
-
-type PreferencesLoraQuickTags struct {
-	MaxGroups       int
-	MaxGroupNameLen int
-	MaxTagsPerGroup int
-}
-
-type PreferencesLoraProgress struct {
-	HeadLines int
-	TailLines int
+	TargetLMean float64
+	LTolerance  float64
+	AbCastWarn  float64
 }
 
 type PreferencesLoraCloud struct {
@@ -239,15 +158,152 @@ type PreferencesUiGallery struct {
 }
 
 type Tuning struct {
-	Dict     TuningDict
-	Store    TuningStore
-	Work     TuningWork
-	Diag     TuningDiag
-	External TuningExternal
-	Assets   TuningAssets
-	Auth     TuningAuth
-	Cli      TuningCli
-	Ui       TuningUi
+	Generation TuningGeneration
+	Studio     TuningStudio
+	Compute    TuningCompute
+	Vision     TuningVision
+	Lora       TuningLora
+	Dict       TuningDict
+	Store      TuningStore
+	Work       TuningWork
+	Diag       TuningDiag
+	External   TuningExternal
+	Assets     TuningAssets
+	Auth       TuningAuth
+	Cli        TuningCli
+	Ui         TuningUi
+}
+
+type TuningGeneration struct {
+	HistoryPollInterval  time.Duration
+	HistoryPollTimeout   time.Duration
+	PreviewMetadataEvery int
+}
+
+type TuningStudio struct {
+	Preview TuningStudioPreview
+}
+
+type TuningStudioPreview struct {
+	PaletteInterval time.Duration
+	SampleSide      int
+	HueFamilies     int
+	MaxColors       int
+}
+
+type TuningCompute struct {
+	Colab        TuningComputeColab
+	Stager       TuningComputeStager
+	Tunnel       TuningComputeTunnel
+	ProbeTimeout time.Duration
+	CancelGrace  time.Duration
+}
+
+type TuningComputeColab struct {
+	GpuRetryAttempts int
+	GpuRetryDelay    time.Duration
+	AssignTimeout    time.Duration
+	QueryTimeout     time.Duration
+	MinFreeVramMib   int
+	UploadPartBytes  int64
+	ExecChunkBytes   int64
+}
+
+type TuningComputeStager struct {
+	DirectThresholdBytes int64
+	StreamsPerFile       int
+}
+
+type TuningComputeTunnel struct {
+	StartupTimeout   time.Duration
+	ReadyTimeout     time.Duration
+	Max429Recoveries int
+	StderrTail       int
+}
+
+type TuningVision struct {
+	Nsfw      TuningVisionNsfw
+	Tagging   TuningVisionTagging
+	Watermark TuningVisionWatermark
+	Colors    TuningVisionColors
+	Worker    TuningVisionWorker
+}
+
+type TuningVisionNsfw struct {
+	ExplicitCooccurMin    float64
+	SuggestiveCooccurMin  float64
+	RatingExplicitMin     float64
+	RatingQuestionableMin float64
+	Fast                  TuningVisionNsfwFast
+	KeywordsFile          string
+}
+
+type TuningVisionNsfwFast struct {
+	ExplicitScore   float64
+	TorsoRatioMin   float64
+	SuggestiveScore float64
+	SkinRatioMin    float64
+	SampleSide      int
+}
+
+type TuningVisionTagging struct {
+	RawThreshold float64
+}
+
+type TuningVisionWatermark struct {
+	MaxRegions int
+}
+
+type TuningVisionColors struct {
+	FamilyThreshold float64
+	Jnd             float64
+}
+
+type TuningVisionWorker struct {
+	ShutdownGrace time.Duration
+}
+
+type TuningLora struct {
+	Audit       TuningLoraAudit
+	Bucket      TuningLoraBucket
+	Train       TuningLoraTrain
+	Calibration TuningLoraCalibration
+	QuickTags   TuningLoraQuickTags
+	Progress    TuningLoraProgress
+}
+
+type TuningLoraAudit struct {
+	DhashMaxDistance int
+	TopTagLimit      int
+}
+
+type TuningLoraBucket struct {
+	Area    int
+	MinSide int
+	MaxSide int
+	Step    int
+}
+
+type TuningLoraTrain struct {
+	VramLowMib   int
+	VramHighMib  int
+	VramUltraMib int
+}
+
+type TuningLoraCalibration struct {
+	NightTagsFile  string
+	SunsetTagsFile string
+}
+
+type TuningLoraQuickTags struct {
+	MaxGroups       int
+	MaxGroupNameLen int
+	MaxTagsPerGroup int
+}
+
+type TuningLoraProgress struct {
+	HeadLines int
+	TailLines int
 }
 
 type TuningDict struct {
@@ -395,19 +451,10 @@ func DefaultPreferences() *Preferences {
 		Generation: PreferencesGeneration{
 			RunWaitTimeout:          time.Duration(600000000000),
 			BatchProtectedThreshold: 16,
-			HistoryPollInterval:     time.Duration(1000000000),
-			HistoryPollTimeout:      time.Duration(5000000000),
-			PreviewMetadataEvery:    4,
 		},
 		Studio: PreferencesStudio{
 			ReferenceGallery: PreferencesStudioReferenceGallery{
 				Limit: 24,
-			},
-			Preview: PreferencesStudioPreview{
-				PaletteInterval: time.Duration(160000000),
-				SampleSide:      32,
-				HueFamilies:     24,
-				MaxColors:       4,
 			},
 		},
 		Intelligence: PreferencesIntelligence{
@@ -429,62 +476,26 @@ func DefaultPreferences() *Preferences {
 				Host: "127.0.0.1",
 				Port: 8188,
 			},
-			Colab: PreferencesComputeColab{
-				GpuRetryAttempts: 3,
-				GpuRetryDelay:    time.Duration(5000000000),
-				AssignTimeout:    time.Duration(180000000000),
-				QueryTimeout:     time.Duration(20000000000),
-				MinFreeVramMib:   18000,
-				UploadPartBytes:  int64(4194304),
-				ExecChunkBytes:   int64(524288),
-			},
 			Stager: PreferencesComputeStager{
-				FreeReserveBytes:     int64(8589934592),
-				DirectThresholdBytes: int64(524288000),
-				StreamsPerFile:       4,
+				FreeReserveBytes: int64(8589934592),
 			},
-			Tunnel: PreferencesComputeTunnel{
-				StartupTimeout:   time.Duration(30000000000),
-				ReadyTimeout:     time.Duration(20000000000),
-				Max429Recoveries: 2,
-				StderrTail:       60,
-			},
-			ProbeTimeout: time.Duration(2000000000),
-			CancelGrace:  time.Duration(5000000000),
 		},
 		Vision: PreferencesVision{
 			Nsfw: PreferencesVisionNsfw{
-				ExplicitThreshold:     0.32,
-				ExplicitCooccurMin:    0.22,
-				SuggestiveCooccurMin:  0.38,
-				RatingExplicitMin:     0.25,
-				RatingQuestionableMin: 0.45,
-				Fast: PreferencesVisionNsfwFast{
-					ExplicitScore:   0.62,
-					TorsoRatioMin:   0.34,
-					SuggestiveScore: 0.42,
-					SkinRatioMin:    0.18,
-					SampleSide:      96,
-				},
-				KeywordsFile: "data/vision/nsfw_keywords.txt",
+				ExplicitThreshold: 0.32,
 			},
 			Tagging: PreferencesVisionTagging{
-				RawThreshold:     0.1,
 				GeneralThreshold: 0.35,
 			},
 			Watermark: PreferencesVisionWatermark{
 				ConfidenceMin: 0.25,
-				MaxRegions:    32,
 			},
 			Colors: PreferencesVisionColors{
-				MaxColors:       3,
-				FamilyThreshold: 30.0,
-				Jnd:             2.3,
+				MaxColors: 3,
 			},
 			Worker: PreferencesVisionWorker{
-				IdleTimeout:   time.Duration(300000000000),
-				CvTimeout:     time.Duration(12000000000),
-				ShutdownGrace: time.Duration(3000000000),
+				IdleTimeout: time.Duration(300000000000),
+				CvTimeout:   time.Duration(12000000000),
 			},
 		},
 		Lora: PreferencesLora{
@@ -492,43 +503,21 @@ func DefaultPreferences() *Preferences {
 				MinShortSideWarn:     512,
 				RecommendedShortSide: 768,
 				MaxLongSide:          1536,
-				DhashMaxDistance:     6,
 				CharQuotaWarnPct:     25.0,
 				TagScoreStrong:       0.4,
 				TagScoreWeak:         0.25,
 				CleanedTagMin:        12,
 				CleanedTagMax:        60,
-				TopTagLimit:          100,
-			},
-			Bucket: PreferencesLoraBucket{
-				Area:    1048576,
-				MinSide: 512,
-				MaxSide: 1536,
-				Step:    64,
 			},
 			Train: PreferencesLoraTrain{
 				Resolution:    1024,
 				Seed:          42,
 				TextEncoderLr: 0.0,
-				VramLowMib:    16000,
-				VramHighMib:   21000,
-				VramUltraMib:  70000,
 			},
 			Calibration: PreferencesLoraCalibration{
-				TargetLMean:    62.0,
-				LTolerance:     8.0,
-				AbCastWarn:     6.5,
-				NightTagsFile:  "data/training/night_tags.txt",
-				SunsetTagsFile: "data/training/sunset_tags.txt",
-			},
-			QuickTags: PreferencesLoraQuickTags{
-				MaxGroups:       24,
-				MaxGroupNameLen: 64,
-				MaxTagsPerGroup: 100,
-			},
-			Progress: PreferencesLoraProgress{
-				HeadLines: 100,
-				TailLines: 2000,
+				TargetLMean: 62.0,
+				LTolerance:  8.0,
+				AbCastWarn:  6.5,
 			},
 			Cloud: PreferencesLoraCloud{
 				DriveRoot: "/content/drive/MyDrive/ComfyUI_Cloud",
@@ -552,6 +541,101 @@ func DefaultPreferences() *Preferences {
 // DefaultTuning returns a fresh Tuning snapshot populated with registry defaults.
 func DefaultTuning() *Tuning {
 	return &Tuning{
+		Generation: TuningGeneration{
+			HistoryPollInterval:  time.Duration(1000000000),
+			HistoryPollTimeout:   time.Duration(5000000000),
+			PreviewMetadataEvery: 4,
+		},
+		Studio: TuningStudio{
+			Preview: TuningStudioPreview{
+				PaletteInterval: time.Duration(160000000),
+				SampleSide:      32,
+				HueFamilies:     24,
+				MaxColors:       4,
+			},
+		},
+		Compute: TuningCompute{
+			Colab: TuningComputeColab{
+				GpuRetryAttempts: 3,
+				GpuRetryDelay:    time.Duration(5000000000),
+				AssignTimeout:    time.Duration(180000000000),
+				QueryTimeout:     time.Duration(20000000000),
+				MinFreeVramMib:   18000,
+				UploadPartBytes:  int64(4194304),
+				ExecChunkBytes:   int64(524288),
+			},
+			Stager: TuningComputeStager{
+				DirectThresholdBytes: int64(524288000),
+				StreamsPerFile:       4,
+			},
+			Tunnel: TuningComputeTunnel{
+				StartupTimeout:   time.Duration(30000000000),
+				ReadyTimeout:     time.Duration(20000000000),
+				Max429Recoveries: 2,
+				StderrTail:       60,
+			},
+			ProbeTimeout: time.Duration(2000000000),
+			CancelGrace:  time.Duration(5000000000),
+		},
+		Vision: TuningVision{
+			Nsfw: TuningVisionNsfw{
+				ExplicitCooccurMin:    0.22,
+				SuggestiveCooccurMin:  0.38,
+				RatingExplicitMin:     0.25,
+				RatingQuestionableMin: 0.45,
+				Fast: TuningVisionNsfwFast{
+					ExplicitScore:   0.62,
+					TorsoRatioMin:   0.34,
+					SuggestiveScore: 0.42,
+					SkinRatioMin:    0.18,
+					SampleSide:      96,
+				},
+				KeywordsFile: "data/vision/nsfw_keywords.txt",
+			},
+			Tagging: TuningVisionTagging{
+				RawThreshold: 0.1,
+			},
+			Watermark: TuningVisionWatermark{
+				MaxRegions: 32,
+			},
+			Colors: TuningVisionColors{
+				FamilyThreshold: 30.0,
+				Jnd:             2.3,
+			},
+			Worker: TuningVisionWorker{
+				ShutdownGrace: time.Duration(3000000000),
+			},
+		},
+		Lora: TuningLora{
+			Audit: TuningLoraAudit{
+				DhashMaxDistance: 6,
+				TopTagLimit:      100,
+			},
+			Bucket: TuningLoraBucket{
+				Area:    1048576,
+				MinSide: 512,
+				MaxSide: 1536,
+				Step:    64,
+			},
+			Train: TuningLoraTrain{
+				VramLowMib:   16000,
+				VramHighMib:  21000,
+				VramUltraMib: 70000,
+			},
+			Calibration: TuningLoraCalibration{
+				NightTagsFile:  "data/training/night_tags.txt",
+				SunsetTagsFile: "data/training/sunset_tags.txt",
+			},
+			QuickTags: TuningLoraQuickTags{
+				MaxGroups:       24,
+				MaxGroupNameLen: 64,
+				MaxTagsPerGroup: 100,
+			},
+			Progress: TuningLoraProgress{
+				HeadLines: 100,
+				TailLines: 2000,
+			},
+		},
 		Dict: TuningDict{
 			Search: TuningDictSearch{
 				DefaultLimit:   40,
@@ -787,8 +871,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "generation.batchProtectedThreshold",
 			Kind:     contract.KindInt,
 			Default:  16,
-			Min:      floatPtr(1.0),
-			Max:      floatPtr(1024.0),
+			Min:      floatPtr(2.0),
+			Max:      floatPtr(128.0),
 			Step:     floatPtr(1.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
@@ -802,10 +886,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "1s",
 			Min:      floatPtr(0.1),
 			Max:      floatPtr(60.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "generation",
 			Impact:   "Interval between ComfyUI history fallback polls during execution.",
 		},
 		{
@@ -814,10 +897,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "5s",
 			Min:      floatPtr(0.5),
 			Max:      floatPtr(120.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "generation",
 			Impact:   "Per-request timeout when polling ComfyUI execution history.",
 		},
 		{
@@ -827,19 +909,18 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(64.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "generation",
 			Impact:   "Step cadence at which latent preview metadata is emitted.",
 		},
 		{
 			Key:      "studio.referenceGallery.limit",
 			Kind:     contract.KindInt,
 			Default:  24,
-			Min:      floatPtr(1.0),
-			Max:      floatPtr(500.0),
-			Step:     floatPtr(1.0),
+			Min:      floatPtr(8.0),
+			Max:      floatPtr(120.0),
+			Step:     floatPtr(4.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
@@ -852,10 +933,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "160ms",
 			Min:      floatPtr(0.016),
 			Max:      floatPtr(10.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "studio",
 			Impact:   "Minimum interval between live preview color palette recomputations.",
 		},
 		{
@@ -865,10 +945,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(8.0),
 			Max:      floatPtr(256.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "studio",
 			Impact:   "Downsampled square resolution used for live preview palette extraction.",
 		},
 		{
@@ -878,10 +957,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(4.0),
 			Max:      floatPtr(360.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "studio",
 			Impact:   "Number of hue histogram buckets used during live preview clustering.",
 		},
 		{
@@ -891,10 +969,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(16.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "studio",
 			Impact:   "Maximum dominant swatches shown in the live preview palette bar.",
 		},
 		{
@@ -993,9 +1070,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 		},
 		{
 			Key:      "compute.defaultStageProfile",
-			Kind:     contract.KindString,
+			Kind:     contract.KindEnum,
 			Default:  "wai",
-			Pattern:  "^[A-Za-z0-9._-]+$",
+			Choices:  []string{"wai", "noobai", "all", "none"},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
@@ -1006,6 +1083,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "compute.defaultStageTiers",
 			Kind:     contract.KindList,
 			Default:  []string{"required", "styleLora", "characterLora"},
+			Choices:  []string{"required", "styleLora", "characterLora", "optionalExtra"},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
@@ -1063,10 +1141,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(32.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Maximum retries when acquiring a remote Colab GPU runtime.",
 		},
 		{
@@ -1075,10 +1152,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "5s",
 			Min:      floatPtr(0.5),
 			Max:      floatPtr(300.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Backoff delay between remote GPU allocation attempts.",
 		},
 		{
@@ -1087,10 +1163,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "180s",
 			Min:      floatPtr(10.0),
 			Max:      floatPtr(1800.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Timeout waiting for Colab backend VM assignment.",
 		},
 		{
@@ -1099,10 +1174,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "20s",
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(300.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Timeout for status and health queries against Colab control endpoints.",
 		},
 		{
@@ -1112,10 +1186,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1024.0),
 			Max:      floatPtr(196608.0),
 			Step:     floatPtr(256.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Minimum free VRAM in MiB required to accept an assigned cloud GPU.",
 		},
 		{
@@ -1124,10 +1197,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  int64(4194304),
 			Min:      floatPtr(65536.0),
 			Max:      floatPtr(134217728.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Chunk size in bytes for multipart file uploads to remote runtimes.",
 		},
 		{
@@ -1136,10 +1208,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  int64(524288),
 			Min:      floatPtr(16384.0),
 			Max:      floatPtr(33554432.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Maximum payload bytes streamed per remote kernel execution cell.",
 		},
 		{
@@ -1160,10 +1231,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  int64(524288000),
 			Min:      floatPtr(1048576.0),
 			Max:      floatPtr(107374182400.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "File size threshold in bytes above which multi-stream download is used.",
 		},
 		{
@@ -1173,10 +1243,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(32.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Parallel range-request streams used per large staged model file.",
 		},
 		{
@@ -1185,10 +1254,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "30s",
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(600.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Maximum time allowed for tunnel process startup.",
 		},
 		{
@@ -1197,10 +1265,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "20s",
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(600.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Timeout waiting for loopback tunnel readiness probe.",
 		},
 		{
@@ -1210,10 +1277,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(16.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Maximum automatic tunnel rebuilds on upstream HTTP 429 rate limits.",
 		},
 		{
@@ -1223,10 +1289,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(10.0),
 			Max:      floatPtr(1000.0),
 			Step:     floatPtr(10.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Number of trailing tunnel stderr lines captured on failure.",
 		},
 		{
@@ -1235,10 +1300,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "2s",
 			Min:      floatPtr(0.1),
 			Max:      floatPtr(60.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Timeout for lightweight ComfyUI endpoint liveness probes.",
 		},
 		{
@@ -1247,10 +1311,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "5s",
 			Min:      floatPtr(0.5),
 			Max:      floatPtr(120.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
 			Impact:   "Grace period granted after sending interrupt before aborting transport.",
 		},
 		{
@@ -1273,10 +1336,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Minimum co-occurring secondary tag score for explicit NSFW classification.",
 		},
 		{
@@ -1286,10 +1348,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Minimum co-occurring tag score required for suggestive rating elevation.",
 		},
 		{
@@ -1299,10 +1360,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Minimum explicit rating head probability to mark an image sensitive.",
 		},
 		{
@@ -1312,10 +1372,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Minimum questionable rating probability contributing to sensitivity gating.",
 		},
 		{
@@ -1325,10 +1384,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Heuristic score cutoff for fast-path explicit preview blurring.",
 		},
 		{
@@ -1338,10 +1396,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Minimum central torso skin exposure ratio in fast-path NSFW heuristic.",
 		},
 		{
@@ -1351,10 +1408,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Heuristic score cutoff for fast-path suggestive preview caution.",
 		},
 		{
@@ -1364,10 +1420,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Minimum overall skin pixel fraction before fast NSFW scoring activates.",
 		},
 		{
@@ -1377,10 +1432,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(16.0),
 			Max:      floatPtr(512.0),
 			Step:     floatPtr(8.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
 			Impact:   "Downsampled side length in pixels for fast NSFW heuristic scans.",
 		},
 		{
@@ -1388,10 +1442,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Kind:     contract.KindPath,
 			Default:  "data/vision/nsfw_keywords.txt",
 			Pattern:  "^[^\\x00]+$",
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
 			Impact:   "Relative or absolute path to the NSFW keyword lexicon file.",
 		},
 		{
@@ -1401,10 +1454,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(1.0),
 			Step:     floatPtr(0.01),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
 			Impact:   "Minimum raw tagger confidence retained in stored vision candidates.",
 		},
 		{
@@ -1440,10 +1492,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(256.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
 			Impact:   "Maximum watermark regions returned per analyzed image.",
 		},
 		{
@@ -1451,7 +1502,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Kind:     contract.KindInt,
 			Default:  3,
 			Min:      floatPtr(1.0),
-			Max:      floatPtr(16.0),
+			Max:      floatPtr(12.0),
 			Step:     floatPtr(1.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
@@ -1466,10 +1517,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(180.0),
 			Step:     floatPtr(0.5),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
 			Impact:   "CIELAB distance threshold merging neighboring color families.",
 		},
 		{
@@ -1479,10 +1529,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.1),
 			Max:      floatPtr(25.0),
 			Step:     floatPtr(0.1),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
 			Impact:   "Just-noticeable Delta-E color difference threshold.",
 		},
 		{
@@ -1515,19 +1564,18 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Default:  "3s",
 			Min:      floatPtr(0.5),
 			Max:      floatPtr(60.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
 			Impact:   "Grace duration before force-killing a stopping vision worker.",
 		},
 		{
 			Key:      "lora.audit.minShortSideWarn",
 			Kind:     contract.KindInt,
 			Default:  512,
-			Min:      floatPtr(64.0),
-			Max:      floatPtr(8192.0),
-			Step:     floatPtr(32.0),
+			Min:      floatPtr(256.0),
+			Max:      floatPtr(2048.0),
+			Step:     floatPtr(64.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
@@ -1538,9 +1586,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "lora.audit.recommendedShortSide",
 			Kind:     contract.KindInt,
 			Default:  768,
-			Min:      floatPtr(64.0),
-			Max:      floatPtr(8192.0),
-			Step:     floatPtr(32.0),
+			Min:      floatPtr(256.0),
+			Max:      floatPtr(2048.0),
+			Step:     floatPtr(64.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
@@ -1551,8 +1599,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "lora.audit.maxLongSide",
 			Kind:     contract.KindInt,
 			Default:  1536,
-			Min:      floatPtr(256.0),
-			Max:      floatPtr(16384.0),
+			Min:      floatPtr(512.0),
+			Max:      floatPtr(4096.0),
 			Step:     floatPtr(64.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
@@ -1567,19 +1615,18 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(0.0),
 			Max:      floatPtr(64.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
 			Impact:   "Maximum 64-bit dHash Hamming distance flagging near-duplicate images.",
 		},
 		{
 			Key:      "lora.audit.charQuotaWarnPct",
 			Kind:     contract.KindFloat,
 			Default:  25.0,
-			Min:      floatPtr(1.0),
+			Min:      floatPtr(5.0),
 			Max:      floatPtr(100.0),
-			Step:     floatPtr(0.5),
+			Step:     floatPtr(1.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
@@ -1617,7 +1664,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Kind:     contract.KindInt,
 			Default:  12,
 			Min:      floatPtr(1.0),
-			Max:      floatPtr(500.0),
+			Max:      floatPtr(100.0),
 			Step:     floatPtr(1.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
@@ -1629,8 +1676,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "lora.audit.cleanedTagMax",
 			Kind:     contract.KindInt,
 			Default:  60,
-			Min:      floatPtr(1.0),
-			Max:      floatPtr(500.0),
+			Min:      floatPtr(5.0),
+			Max:      floatPtr(200.0),
 			Step:     floatPtr(1.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
@@ -1645,10 +1692,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(10.0),
 			Max:      floatPtr(1000.0),
 			Step:     floatPtr(10.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
 			Impact:   "Number of top frequency tags summarized in dataset audit reports.",
 		},
 		{
@@ -1658,10 +1704,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(65536.0),
 			Max:      floatPtr(16777216.0),
 			Step:     floatPtr(65536.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Target pixel area for aspect-ratio bucketing (1024x1024 = 1048576).",
 		},
 		{
@@ -1671,10 +1716,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(128.0),
 			Max:      floatPtr(4096.0),
 			Step:     floatPtr(64.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Minimum bucket side length in pixels.",
 		},
 		{
@@ -1684,10 +1728,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(256.0),
 			Max:      floatPtr(8192.0),
 			Step:     floatPtr(64.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Maximum bucket side length in pixels.",
 		},
 		{
@@ -1697,10 +1740,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(8.0),
 			Max:      floatPtr(256.0),
 			Step:     floatPtr(8.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Pixel alignment quantum for aspect-ratio training buckets.",
 		},
 		{
@@ -1749,10 +1791,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(4096.0),
 			Max:      floatPtr(196608.0),
 			Step:     floatPtr(512.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "VRAM threshold in MiB selecting memory-saving batch/checkpointing presets.",
 		},
 		{
@@ -1762,10 +1803,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(4096.0),
 			Max:      floatPtr(196608.0),
 			Step:     floatPtr(512.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "VRAM threshold in MiB unlocking standard L4/24GB batch presets.",
 		},
 		{
@@ -1775,19 +1815,18 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(8192.0),
 			Max:      floatPtr(262144.0),
 			Step:     floatPtr(1024.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "VRAM threshold in MiB unlocking A100/H100 high-throughput batch presets.",
 		},
 		{
 			Key:      "lora.calibration.targetLMean",
 			Kind:     contract.KindFloat,
 			Default:  62.0,
-			Min:      floatPtr(0.0),
-			Max:      floatPtr(100.0),
-			Step:     floatPtr(0.5),
+			Min:      floatPtr(20.0),
+			Max:      floatPtr(90.0),
+			Step:     floatPtr(1.0),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
@@ -1798,8 +1837,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "lora.calibration.lTolerance",
 			Kind:     contract.KindFloat,
 			Default:  8.0,
-			Min:      floatPtr(0.5),
-			Max:      floatPtr(50.0),
+			Min:      floatPtr(1.0),
+			Max:      floatPtr(30.0),
 			Step:     floatPtr(0.5),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
@@ -1811,8 +1850,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "lora.calibration.abCastWarn",
 			Kind:     contract.KindFloat,
 			Default:  6.5,
-			Min:      floatPtr(0.5),
-			Max:      floatPtr(50.0),
+			Min:      floatPtr(1.0),
+			Max:      floatPtr(30.0),
 			Step:     floatPtr(0.5),
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
@@ -1825,10 +1864,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Kind:     contract.KindPath,
 			Default:  "data/training/night_tags.txt",
 			Pattern:  "^[^\\x00]+$",
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Path to tag list exempting dark/night scenes from low-luminance warnings.",
 		},
 		{
@@ -1836,10 +1874,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Kind:     contract.KindPath,
 			Default:  "data/training/sunset_tags.txt",
 			Pattern:  "^[^\\x00]+$",
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Path to tag list exempting warm/sunset scenes from color-cast warnings.",
 		},
 		{
@@ -1849,10 +1886,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(256.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
 			Impact:   "Maximum user-defined quick-tag palette groups per project.",
 		},
 		{
@@ -1862,10 +1898,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(256.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
 			Impact:   "Maximum character length of a quick-tag group title.",
 		},
 		{
@@ -1875,10 +1910,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(1.0),
 			Max:      floatPtr(1000.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
 			Impact:   "Maximum quick-tag entries allowed inside one group.",
 		},
 		{
@@ -1888,10 +1922,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(10.0),
 			Max:      floatPtr(10000.0),
 			Step:     floatPtr(10.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Number of initial trainer stdout lines pinned in training logs.",
 		},
 		{
@@ -1901,10 +1934,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(50.0),
 			Max:      floatPtr(50000.0),
 			Step:     floatPtr(50.0),
-			Carrier:  contract.CarrierPreferences,
-			Audience: contract.AudienceToken,
+			Carrier:  contract.CarrierTuning,
+			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
 			Impact:   "Rolling tail buffer capacity for trainer output lines.",
 		},
 		{
@@ -2411,43 +2443,8 @@ func applyPreferenceValue(p *Preferences, key string, val any) {
 		p.Generation.RunWaitTimeout = d
 	case "generation.batchProtectedThreshold":
 		p.Generation.BatchProtectedThreshold = val.(int)
-	case "generation.historyPollInterval":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Generation.HistoryPollInterval = d
-	case "generation.historyPollTimeout":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Generation.HistoryPollTimeout = d
-	case "generation.previewMetadataEvery":
-		p.Generation.PreviewMetadataEvery = val.(int)
 	case "studio.referenceGallery.limit":
 		p.Studio.ReferenceGallery.Limit = val.(int)
-	case "studio.preview.paletteInterval":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Studio.Preview.PaletteInterval = d
-	case "studio.preview.sampleSide":
-		p.Studio.Preview.SampleSide = val.(int)
-	case "studio.preview.hueFamilies":
-		p.Studio.Preview.HueFamilies = val.(int)
-	case "studio.preview.maxColors":
-		p.Studio.Preview.MaxColors = val.(int)
 	case "intelligence.enabled":
 		p.Intelligence.Enabled = val.(bool)
 	case "intelligence.baseUrl":
@@ -2489,123 +2486,16 @@ func applyPreferenceValue(p *Preferences, key string, val any) {
 		p.Compute.Local.Host = val.(string)
 	case "compute.local.port":
 		p.Compute.Local.Port = val.(int)
-	case "compute.colab.gpuRetryAttempts":
-		p.Compute.Colab.GpuRetryAttempts = val.(int)
-	case "compute.colab.gpuRetryDelay":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Compute.Colab.GpuRetryDelay = d
-	case "compute.colab.assignTimeout":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Compute.Colab.AssignTimeout = d
-	case "compute.colab.queryTimeout":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Compute.Colab.QueryTimeout = d
-	case "compute.colab.minFreeVramMib":
-		p.Compute.Colab.MinFreeVramMib = val.(int)
-	case "compute.colab.uploadPartBytes":
-		p.Compute.Colab.UploadPartBytes = val.(int64)
-	case "compute.colab.execChunkBytes":
-		p.Compute.Colab.ExecChunkBytes = val.(int64)
 	case "compute.stager.freeReserveBytes":
 		p.Compute.Stager.FreeReserveBytes = val.(int64)
-	case "compute.stager.directThresholdBytes":
-		p.Compute.Stager.DirectThresholdBytes = val.(int64)
-	case "compute.stager.streamsPerFile":
-		p.Compute.Stager.StreamsPerFile = val.(int)
-	case "compute.tunnel.startupTimeout":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Compute.Tunnel.StartupTimeout = d
-	case "compute.tunnel.readyTimeout":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Compute.Tunnel.ReadyTimeout = d
-	case "compute.tunnel.max429Recoveries":
-		p.Compute.Tunnel.Max429Recoveries = val.(int)
-	case "compute.tunnel.stderrTail":
-		p.Compute.Tunnel.StderrTail = val.(int)
-	case "compute.probeTimeout":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Compute.ProbeTimeout = d
-	case "compute.cancelGrace":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Compute.CancelGrace = d
 	case "vision.nsfw.explicitThreshold":
 		p.Vision.Nsfw.ExplicitThreshold = val.(float64)
-	case "vision.nsfw.explicitCooccurMin":
-		p.Vision.Nsfw.ExplicitCooccurMin = val.(float64)
-	case "vision.nsfw.suggestiveCooccurMin":
-		p.Vision.Nsfw.SuggestiveCooccurMin = val.(float64)
-	case "vision.nsfw.ratingExplicitMin":
-		p.Vision.Nsfw.RatingExplicitMin = val.(float64)
-	case "vision.nsfw.ratingQuestionableMin":
-		p.Vision.Nsfw.RatingQuestionableMin = val.(float64)
-	case "vision.nsfw.fast.explicitScore":
-		p.Vision.Nsfw.Fast.ExplicitScore = val.(float64)
-	case "vision.nsfw.fast.torsoRatioMin":
-		p.Vision.Nsfw.Fast.TorsoRatioMin = val.(float64)
-	case "vision.nsfw.fast.suggestiveScore":
-		p.Vision.Nsfw.Fast.SuggestiveScore = val.(float64)
-	case "vision.nsfw.fast.skinRatioMin":
-		p.Vision.Nsfw.Fast.SkinRatioMin = val.(float64)
-	case "vision.nsfw.fast.sampleSide":
-		p.Vision.Nsfw.Fast.SampleSide = val.(int)
-	case "vision.nsfw.keywordsFile":
-		p.Vision.Nsfw.KeywordsFile = val.(string)
-	case "vision.tagging.rawThreshold":
-		p.Vision.Tagging.RawThreshold = val.(float64)
 	case "vision.tagging.generalThreshold":
 		p.Vision.Tagging.GeneralThreshold = val.(float64)
 	case "vision.watermark.confidenceMin":
 		p.Vision.Watermark.ConfidenceMin = val.(float64)
-	case "vision.watermark.maxRegions":
-		p.Vision.Watermark.MaxRegions = val.(int)
 	case "vision.colors.maxColors":
 		p.Vision.Colors.MaxColors = val.(int)
-	case "vision.colors.familyThreshold":
-		p.Vision.Colors.FamilyThreshold = val.(float64)
-	case "vision.colors.jnd":
-		p.Vision.Colors.Jnd = val.(float64)
 	case "vision.worker.idleTimeout":
 		var d time.Duration
 		switch dv := val.(type) {
@@ -2624,23 +2514,12 @@ func applyPreferenceValue(p *Preferences, key string, val any) {
 			d, _ = time.ParseDuration(dv)
 		}
 		p.Vision.Worker.CvTimeout = d
-	case "vision.worker.shutdownGrace":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		p.Vision.Worker.ShutdownGrace = d
 	case "lora.audit.minShortSideWarn":
 		p.Lora.Audit.MinShortSideWarn = val.(int)
 	case "lora.audit.recommendedShortSide":
 		p.Lora.Audit.RecommendedShortSide = val.(int)
 	case "lora.audit.maxLongSide":
 		p.Lora.Audit.MaxLongSide = val.(int)
-	case "lora.audit.dhashMaxDistance":
-		p.Lora.Audit.DhashMaxDistance = val.(int)
 	case "lora.audit.charQuotaWarnPct":
 		p.Lora.Audit.CharQuotaWarnPct = val.(float64)
 	case "lora.audit.tagScoreStrong":
@@ -2651,48 +2530,18 @@ func applyPreferenceValue(p *Preferences, key string, val any) {
 		p.Lora.Audit.CleanedTagMin = val.(int)
 	case "lora.audit.cleanedTagMax":
 		p.Lora.Audit.CleanedTagMax = val.(int)
-	case "lora.audit.topTagLimit":
-		p.Lora.Audit.TopTagLimit = val.(int)
-	case "lora.bucket.area":
-		p.Lora.Bucket.Area = val.(int)
-	case "lora.bucket.minSide":
-		p.Lora.Bucket.MinSide = val.(int)
-	case "lora.bucket.maxSide":
-		p.Lora.Bucket.MaxSide = val.(int)
-	case "lora.bucket.step":
-		p.Lora.Bucket.Step = val.(int)
 	case "lora.train.resolution":
 		p.Lora.Train.Resolution = val.(int)
 	case "lora.train.seed":
 		p.Lora.Train.Seed = val.(int)
 	case "lora.train.textEncoderLr":
 		p.Lora.Train.TextEncoderLr = val.(float64)
-	case "lora.train.vramLowMib":
-		p.Lora.Train.VramLowMib = val.(int)
-	case "lora.train.vramHighMib":
-		p.Lora.Train.VramHighMib = val.(int)
-	case "lora.train.vramUltraMib":
-		p.Lora.Train.VramUltraMib = val.(int)
 	case "lora.calibration.targetLMean":
 		p.Lora.Calibration.TargetLMean = val.(float64)
 	case "lora.calibration.lTolerance":
 		p.Lora.Calibration.LTolerance = val.(float64)
 	case "lora.calibration.abCastWarn":
 		p.Lora.Calibration.AbCastWarn = val.(float64)
-	case "lora.calibration.nightTagsFile":
-		p.Lora.Calibration.NightTagsFile = val.(string)
-	case "lora.calibration.sunsetTagsFile":
-		p.Lora.Calibration.SunsetTagsFile = val.(string)
-	case "lora.quickTags.maxGroups":
-		p.Lora.QuickTags.MaxGroups = val.(int)
-	case "lora.quickTags.maxGroupNameLen":
-		p.Lora.QuickTags.MaxGroupNameLen = val.(int)
-	case "lora.quickTags.maxTagsPerGroup":
-		p.Lora.QuickTags.MaxTagsPerGroup = val.(int)
-	case "lora.progress.headLines":
-		p.Lora.Progress.HeadLines = val.(int)
-	case "lora.progress.tailLines":
-		p.Lora.Progress.TailLines = val.(int)
 	case "lora.cloud.driveRoot":
 		p.Lora.Cloud.DriveRoot = val.(string)
 	case "lora.cloud.loraRoot":
@@ -2722,6 +2571,189 @@ func applyPreferenceValue(p *Preferences, key string, val any) {
 
 func applyTuningValue(t *Tuning, key string, val any) {
 	switch key {
+	case "generation.historyPollInterval":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Generation.HistoryPollInterval = d
+	case "generation.historyPollTimeout":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Generation.HistoryPollTimeout = d
+	case "generation.previewMetadataEvery":
+		t.Generation.PreviewMetadataEvery = val.(int)
+	case "studio.preview.paletteInterval":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Studio.Preview.PaletteInterval = d
+	case "studio.preview.sampleSide":
+		t.Studio.Preview.SampleSide = val.(int)
+	case "studio.preview.hueFamilies":
+		t.Studio.Preview.HueFamilies = val.(int)
+	case "studio.preview.maxColors":
+		t.Studio.Preview.MaxColors = val.(int)
+	case "compute.colab.gpuRetryAttempts":
+		t.Compute.Colab.GpuRetryAttempts = val.(int)
+	case "compute.colab.gpuRetryDelay":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Compute.Colab.GpuRetryDelay = d
+	case "compute.colab.assignTimeout":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Compute.Colab.AssignTimeout = d
+	case "compute.colab.queryTimeout":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Compute.Colab.QueryTimeout = d
+	case "compute.colab.minFreeVramMib":
+		t.Compute.Colab.MinFreeVramMib = val.(int)
+	case "compute.colab.uploadPartBytes":
+		t.Compute.Colab.UploadPartBytes = val.(int64)
+	case "compute.colab.execChunkBytes":
+		t.Compute.Colab.ExecChunkBytes = val.(int64)
+	case "compute.stager.directThresholdBytes":
+		t.Compute.Stager.DirectThresholdBytes = val.(int64)
+	case "compute.stager.streamsPerFile":
+		t.Compute.Stager.StreamsPerFile = val.(int)
+	case "compute.tunnel.startupTimeout":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Compute.Tunnel.StartupTimeout = d
+	case "compute.tunnel.readyTimeout":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Compute.Tunnel.ReadyTimeout = d
+	case "compute.tunnel.max429Recoveries":
+		t.Compute.Tunnel.Max429Recoveries = val.(int)
+	case "compute.tunnel.stderrTail":
+		t.Compute.Tunnel.StderrTail = val.(int)
+	case "compute.probeTimeout":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Compute.ProbeTimeout = d
+	case "compute.cancelGrace":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Compute.CancelGrace = d
+	case "vision.nsfw.explicitCooccurMin":
+		t.Vision.Nsfw.ExplicitCooccurMin = val.(float64)
+	case "vision.nsfw.suggestiveCooccurMin":
+		t.Vision.Nsfw.SuggestiveCooccurMin = val.(float64)
+	case "vision.nsfw.ratingExplicitMin":
+		t.Vision.Nsfw.RatingExplicitMin = val.(float64)
+	case "vision.nsfw.ratingQuestionableMin":
+		t.Vision.Nsfw.RatingQuestionableMin = val.(float64)
+	case "vision.nsfw.fast.explicitScore":
+		t.Vision.Nsfw.Fast.ExplicitScore = val.(float64)
+	case "vision.nsfw.fast.torsoRatioMin":
+		t.Vision.Nsfw.Fast.TorsoRatioMin = val.(float64)
+	case "vision.nsfw.fast.suggestiveScore":
+		t.Vision.Nsfw.Fast.SuggestiveScore = val.(float64)
+	case "vision.nsfw.fast.skinRatioMin":
+		t.Vision.Nsfw.Fast.SkinRatioMin = val.(float64)
+	case "vision.nsfw.fast.sampleSide":
+		t.Vision.Nsfw.Fast.SampleSide = val.(int)
+	case "vision.nsfw.keywordsFile":
+		t.Vision.Nsfw.KeywordsFile = val.(string)
+	case "vision.tagging.rawThreshold":
+		t.Vision.Tagging.RawThreshold = val.(float64)
+	case "vision.watermark.maxRegions":
+		t.Vision.Watermark.MaxRegions = val.(int)
+	case "vision.colors.familyThreshold":
+		t.Vision.Colors.FamilyThreshold = val.(float64)
+	case "vision.colors.jnd":
+		t.Vision.Colors.Jnd = val.(float64)
+	case "vision.worker.shutdownGrace":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		t.Vision.Worker.ShutdownGrace = d
+	case "lora.audit.dhashMaxDistance":
+		t.Lora.Audit.DhashMaxDistance = val.(int)
+	case "lora.audit.topTagLimit":
+		t.Lora.Audit.TopTagLimit = val.(int)
+	case "lora.bucket.area":
+		t.Lora.Bucket.Area = val.(int)
+	case "lora.bucket.minSide":
+		t.Lora.Bucket.MinSide = val.(int)
+	case "lora.bucket.maxSide":
+		t.Lora.Bucket.MaxSide = val.(int)
+	case "lora.bucket.step":
+		t.Lora.Bucket.Step = val.(int)
+	case "lora.train.vramLowMib":
+		t.Lora.Train.VramLowMib = val.(int)
+	case "lora.train.vramHighMib":
+		t.Lora.Train.VramHighMib = val.(int)
+	case "lora.train.vramUltraMib":
+		t.Lora.Train.VramUltraMib = val.(int)
+	case "lora.calibration.nightTagsFile":
+		t.Lora.Calibration.NightTagsFile = val.(string)
+	case "lora.calibration.sunsetTagsFile":
+		t.Lora.Calibration.SunsetTagsFile = val.(string)
+	case "lora.quickTags.maxGroups":
+		t.Lora.QuickTags.MaxGroups = val.(int)
+	case "lora.quickTags.maxGroupNameLen":
+		t.Lora.QuickTags.MaxGroupNameLen = val.(int)
+	case "lora.quickTags.maxTagsPerGroup":
+		t.Lora.QuickTags.MaxTagsPerGroup = val.(int)
+	case "lora.progress.headLines":
+		t.Lora.Progress.HeadLines = val.(int)
+	case "lora.progress.tailLines":
+		t.Lora.Progress.TailLines = val.(int)
 	case "dict.search.defaultLimit":
 		t.Dict.Search.DefaultLimit = val.(int)
 	case "dict.search.singleCharScan":

@@ -38,8 +38,10 @@ def _run_rpc_call(
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
     in_r, in_w = os.pipe()
     out_r, out_w = os.pipe()
-    s_in, c_in = os.fdopen(in_r, "rb", buffering=0), os.fdopen(in_w, "wb", buffering=0)
-    c_out, s_out = os.fdopen(out_r, "rb", buffering=0), os.fdopen(out_w, "wb", buffering=0)
+    s_in = os.fdopen(in_r, "rb", buffering=0)
+    c_in = os.fdopen(in_w, "wb", buffering=0)
+    c_out = os.fdopen(out_r, "rb", buffering=0)
+    s_out = os.fdopen(out_w, "wb", buffering=0)
     server = builder(s_in, s_out)
     thread = threading.Thread(target=lambda: server.serve_forever(protect_stdio=False), daemon=True)
     thread.start()

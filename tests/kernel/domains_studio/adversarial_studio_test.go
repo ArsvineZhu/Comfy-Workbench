@@ -2,6 +2,12 @@ package domains_studio_test
 
 import (
 	"bufio"
+	"comfy-workbench/internal/adapter/comfyui"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/domain/generation"
+	"comfy-workbench/internal/domain/workflows"
+	"comfy-workbench/internal/external"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
@@ -17,17 +23,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/adapter/comfyui"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/domain/generation"
-	"comfy-workbench/internal/domain/workflows"
-	"comfy-workbench/internal/external"
 )
 
 func TestLiteGraphSubgraphMutualCycleGuard(t *testing.T) {
-	baseEnv, wfDir := newStudioEnv(t, t.TempDir(), nil), t.TempDir()
+	baseEnv := newStudioEnv(t, t.TempDir(), nil)
+	wfDir := t.TempDir()
 	cyclicLiteGraph := `{"id":"cyclic-wf","nodes":[{"id":1,"type":"sub-a","inputs":[],"outputs":[],"widgets_values":[]}],"links":[],"definitions":{"subgraphs":[{"id":"sub-a","nodes":[{"id":10,"type":"sub-b","inputs":[],"outputs":[],"widgets_values":[]}],"links":[]},{"id":"sub-b","nodes":[{"id":20,"type":"sub-a","inputs":[],"outputs":[],"widgets_values":[]}],"links":[]}]}}`
 	mustDo(t, os.WriteFile(filepath.Join(wfDir, "CyclicTest.json"), []byte(cyclicLiteGraph), 0o600))
 	_, err := workflows.New(workflows.Options{DB: baseEnv.db, Work: baseEnv.eng, Config: baseEnv.cfg, WorkflowsDir: wfDir})
@@ -107,7 +107,8 @@ func TestLiteGraphSubgraphMutualCycleGuard(t *testing.T) {
 			mu.Lock()
 			seq++
 			curSeq := seq
-			pid, doCrash := fmt.Sprintf("p_%d", curSeq), crashNext
+			pid := fmt.Sprintf("p_%d", curSeq)
+			doCrash := crashNext
 			crashNext = false
 			doFail := failFirst
 			failFirst = false
@@ -172,7 +173,8 @@ func TestLiteGraphSubgraphMutualCycleGuard(t *testing.T) {
 			mu.Unlock()
 			srv.Close()
 		}()
-		env, ctx := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), nil), context.Background()
+		env := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), nil)
+		ctx := context.Background()
 		_, _ = env.cfg.Set(ctx, true, "generation.historyPollInterval", 30*time.Millisecond)
 		_, _ = env.cfg.Set(ctx, true, "generation.historyPollTimeout", 150*time.Millisecond)
 		targets := &dynamicTargetResolver{}
@@ -211,30 +213,35 @@ func mustOK(t testing.TB, err error, args ...any) {
 		t.Fatal(append([]any{err}, args...)...)
 	}
 }
+
 func mustOKf(t testing.TB, err error, format string, args ...any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDo(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {
 		t.Fatalf(format, args...)
 	}
 }
+
 func failIfMsg(t testing.TB, cond bool, args ...any) {
 	t.Helper()
 	if cond {

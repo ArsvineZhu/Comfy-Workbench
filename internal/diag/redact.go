@@ -28,6 +28,7 @@ func RedactString(raw string) string {
 	}
 	return raw
 }
+
 func redactMap(in map[string]any) map[string]any {
 	if len(in) == 0 {
 		return nil
@@ -38,6 +39,7 @@ func redactMap(in map[string]any) map[string]any {
 	}
 	return out
 }
+
 func redactValue(v any) any {
 	if v == nil {
 		return nil

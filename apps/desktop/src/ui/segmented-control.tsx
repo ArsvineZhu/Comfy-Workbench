@@ -1,6 +1,8 @@
 import * as React from "react";
-import { GlassSelection } from "./GlassSurface";
+import { GlassSelection } from "./liquidGlass/GlassSelection";
+import { useSegmentedDrag } from "./useSegmentedDrag";
 import { cn } from "./utils";
+import "@/styles/ui/segmented-control.css";
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -15,7 +17,7 @@ export interface SegmentedControlProps<T extends string> {
   onValueChange: (value: T) => void;
   options: readonly SegmentedOption<T>[];
   size?: "sm" | "md";
-  variant?: "default" | "toolbar" | "glass";
+  variant?: "default" | "glass";
   kind?: "tabs" | "selection";
   className?: string;
   "aria-label"?: string;
@@ -39,6 +41,8 @@ export function SegmentedControl<T extends string>({
     const option = options[index];
     if (option) onValueChange(option.value);
   };
+
+  const drag = useSegmentedDrag(selectedIndex, glass, enabledIndices, select);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (enabledIndices.length < 2) return;
@@ -72,6 +76,21 @@ export function SegmentedControl<T extends string>({
               "--segment-count": options.length,
               "--segment-index": Math.max(0, selectedIndex),
             } as React.CSSProperties)
+          : undefined
+      }
+      onPointerDown={glass ? drag.start : undefined}
+      onPointerMove={glass ? drag.move : undefined}
+      onPointerUp={glass ? (event) => drag.finish(event, true) : undefined}
+      onPointerCancel={glass ? (event) => drag.finish(event, false) : undefined}
+      onLostPointerCapture={glass ? (event) => drag.finish(event, false) : undefined}
+      onClickCapture={
+        glass
+          ? (event) => {
+              if (drag.suppressClick.current && event.detail > 0) {
+                event.stopPropagation();
+              }
+              drag.suppressClick.current = false;
+            }
           : undefined
       }
       className={cn(

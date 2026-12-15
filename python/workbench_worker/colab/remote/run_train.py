@@ -37,7 +37,8 @@ _GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.g
 
 
 def _copy_if_newer(item: pathlib.Path, target: pathlib.Path) -> None:
-    src_st, dst_st = item.stat(), (target.stat() if target.exists() else None)
+    src_st = item.stat()
+    dst_st = target.stat() if target.exists() else None
     if dst_st is None or dst_st.st_size != src_st.st_size or src_st.st_mtime > dst_st.st_mtime:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(item, target)
@@ -47,7 +48,8 @@ def _sync_outputs(local_out: pathlib.Path, drive_out: pathlib.Path) -> None:
     if not local_out.is_dir():
         return
     for folder in ("checkpoints", "logs", "state"):
-        src_dir, dst_dir = local_out / folder, drive_out / folder
+        src_dir = local_out / folder
+        dst_dir = drive_out / folder
         if not src_dir.is_dir():
             continue
         dst_dir.mkdir(parents=True, exist_ok=True)
@@ -76,7 +78,8 @@ def resolve_model(
         or any(p in {"", ".", ".."} for p in clean_name.split("/"))
     ):
         raise ValueError(f"Invalid base checkpoint name: '{model_name}'")
-    nvme_dir, drive_dir = pathlib.Path("/content/models_nvme/checkpoints"), drive_root / "models" / "checkpoints"
+    nvme_dir = pathlib.Path("/content/models_nvme/checkpoints")
+    drive_dir = drive_root / "models" / "checkpoints"
     for root in (nvme_dir, drive_dir):
         if (cand := root / clean_name).is_file():
             return cand
@@ -84,11 +87,9 @@ def resolve_model(
         raise FileNotFoundError(f"Base checkpoint '{clean_name}' not found under {nvme_dir} or {drive_dir}")
     drive_target = drive_dir / clean_name
     drive_target.parent.mkdir(parents=True, exist_ok=True)
-    part, headers, parsed_url = (
-        drive_target.with_name(f"{drive_target.name}.part"),
-        {"User-Agent": _GOOGLE_AGENT_UA},
-        urllib.parse.urlsplit(model_url),
-    )
+    part = drive_target.with_name(f"{drive_target.name}.part")
+    headers = {"User-Agent": _GOOGLE_AGENT_UA}
+    parsed_url = urllib.parse.urlsplit(model_url)
     if (
         (tok := os.environ.get("HF_TOKEN", "").strip())
         and parsed_url.scheme == "https"
@@ -128,7 +129,9 @@ def _read_scheduler_step(scheduler_path: pathlib.Path) -> int:
 
 def read_resume_progress(state_dir: pathlib.Path, *, steps_per_epoch: int) -> tuple[int, int]:
     match = re.search(r"-(\d+)-state$", state_dir.name)
-    name_epoch, json_epoch, json_step = (int(match.group(1)) if match else 0), 0, 0
+    name_epoch = int(match.group(1)) if match else 0
+    json_epoch = 0
+    json_step = 0
     if (state_file := state_dir / "train_state.json").is_file():
         try:
             raw: object = json.loads(state_file.read_text(encoding="utf-8"))
@@ -136,7 +139,8 @@ def read_resume_progress(state_dir: pathlib.Path, *, steps_per_epoch: int) -> tu
             raw = None
         if isinstance(raw, dict):
             tbl = cast("dict[object, object]", raw)
-            ep, st = tbl.get("current_epoch", 0), tbl.get("current_step", 0)
+            ep = tbl.get("current_epoch", 0)
+            st = tbl.get("current_step", 0)
             json_epoch = max(0, ep) if isinstance(ep, int) and not isinstance(ep, bool) else 0
             json_step = max(0, st) if isinstance(st, int) and not isinstance(st, bool) else 0
     rec_epoch = max(json_epoch, name_epoch)
@@ -241,9 +245,12 @@ def main() -> None:
         args.sync_interval_s
         or cast("int | float", tuning.get("sync_interval_s") or tuning.get("syncIntervalS") or 60.0)
     )
-    proj_dir, train_cfg_path = args.project_dir.resolve(), args.train_config.resolve()
-    drive_subset, drive_out = proj_dir / "02_dataset" / "1_subject", proj_dir / "04_output"
-    drive_ckpts, drive_state = drive_out / "checkpoints", drive_out / "state"
+    proj_dir = args.project_dir.resolve()
+    train_cfg_path = args.train_config.resolve()
+    drive_subset = proj_dir / "02_dataset" / "1_subject"
+    drive_out = proj_dir / "04_output"
+    drive_ckpts = drive_out / "checkpoints"
+    drive_state = drive_out / "state"
     train_sec = cast(
         "dict[str, object]", tomllib.loads(train_cfg_path.read_text(encoding="utf-8")).get("training_arguments", {})
     )
@@ -259,7 +266,8 @@ def main() -> None:
         )
         resume_target = _resolve_resume_target(args, train_sec, drive_ckpts, drive_state)
         work_root = (args.work_dir or pathlib.Path("/content/lora_work")) / proj_dir.name
-        local_subset, local_out = work_root / "dataset" / "1_subject", work_root / "output"
+        local_subset = work_root / "dataset" / "1_subject"
+        local_out = work_root / "output"
         for sub in ("checkpoints", "logs", "state"):
             (local_out / sub).mkdir(parents=True, exist_ok=True)
         if local_subset.exists():

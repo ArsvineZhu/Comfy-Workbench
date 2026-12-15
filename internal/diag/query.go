@@ -34,6 +34,7 @@ func (s *Stream) Query(traceID string) ([]Event, error) {
 	slices.SortStableFunc(matched, func(a, b Event) int { return a.At.Compare(b.At) })
 	return matched, nil
 }
+
 func (s *Stream) discoverLogFilesLocked() ([]string, error) {
 	entries, err := os.ReadDir(s.logsDir)
 	if err != nil {
@@ -47,7 +48,8 @@ func (s *Stream) discoverLogFilesLocked() ([]string, error) {
 		path  string
 	}
 	var rotated []rotatedFile
-	prefix, hasCurrent := diagnosticsFileName+".", false
+	prefix := diagnosticsFileName + "."
+	hasCurrent := false
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -68,6 +70,7 @@ func (s *Stream) discoverLogFilesLocked() ([]string, error) {
 	}
 	return paths, nil
 }
+
 func readTraceEventsFromFile(path, traceID string) ([]Event, error) {
 	f, err := os.Open(path)
 	if err != nil {

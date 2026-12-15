@@ -2,6 +2,9 @@ package cli_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/cli"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/host"
 	"context"
 	"encoding/json"
 	"os"
@@ -10,10 +13,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"comfy-workbench/internal/cli"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/host"
 )
 
 func runCLI(t *testing.T, dataDir string, tty bool, args ...string) (int, string, string) {
@@ -71,7 +70,8 @@ func TestCLIFormattingModesAndExitCodes(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			return
 		}
-		binDir, dataDir := t.TempDir(), t.TempDir()
+		binDir := t.TempDir()
+		dataDir := t.TempDir()
 		modRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 		mustOK(t, err, err)
 		wbBin := filepath.Join(binDir, "wb-real")
@@ -80,7 +80,8 @@ func TestCLIFormattingModesAndExitCodes(t *testing.T) {
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build wb: %v\n%s", err, string(out))
 		}
-		pidFile, wrapper := filepath.Join(binDir, "spawned.pid"), filepath.Join(binDir, "Comfy Workbench")
+		pidFile := filepath.Join(binDir, "spawned.pid")
+		wrapper := filepath.Join(binDir, "Comfy Workbench")
 		script := "#!/bin/sh\necho $$ > \"" + pidFile + "\"\nexec \"" + wbBin + "\" host \"$@\"\n"
 		mustDo(t, os.WriteFile(wrapper, []byte(script), 0o755))
 		t.Setenv("WORKBENCH_APP_BINARY", wrapper)
@@ -106,24 +107,28 @@ func mustOK(t testing.TB, err error, args ...any) {
 		t.Fatal(append([]any{err}, args...)...)
 	}
 }
+
 func mustOKf(t testing.TB, err error, format string, args ...any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDo(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
 func mustDoArg(t testing.TB, err error, format string, arg any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, arg, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {

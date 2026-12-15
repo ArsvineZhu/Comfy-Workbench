@@ -1,10 +1,10 @@
 package training
 
 import (
-	"context"
-
+	"comfy-workbench/internal/adapter/colab"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/work"
+	"context"
 )
 
 // AssetVault resolves content-addressed image paths without importing domain/assets.
@@ -26,11 +26,14 @@ type ModelCatalog interface {
 	ListBaseModels(ctx context.Context) ([]contract.ModelSpec, error)
 }
 
-// ColabRunner executes remote session probes, chunked archive uploads, and detached training scripts without importing domain/compute.
+// ColabRunner executes typed remote session probes, chunked archive uploads, and detached training RPCs without importing domain/compute.
 type ColabRunner interface {
 	ColabSessionState(ctx context.Context, preferredSession string) (contract.RemoteSessionState, error)
-	ExecRemote(ctx context.Context, req contract.RemoteExecRequest, job *work.Job) (contract.RemoteExecOutput, error)
 	UploadChunked(ctx context.Context, req contract.RemoteChunkUploadRequest, job *work.Job) (contract.RemoteChunkUploadOutput, error)
+	LoraReadiness(ctx context.Context, sessionName, projectName, baseModel, driveRoot, loraRoot string) (colab.LoraReadinessResult, error)
+	LoraFetchModels(ctx context.Context, sessionName, projectName, driveRoot string, models []any, job *work.Job) (contract.RemoteExecOutput, error)
+	LoraTrainStart(ctx context.Context, req colab.LoraTrainStartRequest, job *work.Job) (colab.LoraTrainStartResult, error)
+	LoraTrainSync(ctx context.Context, sessionName, projectName, loraRoot string, tailLines int) (colab.LoraTrainSyncResult, error)
 }
 
 // Deps bundles cross-domain consumer ports injected into training.Service.

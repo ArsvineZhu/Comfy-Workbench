@@ -72,7 +72,7 @@ func (s *Service) IsNSFWTag(tag string) bool {
 }
 
 func (s *Service) loadNSFWVocabulary() (nsfwVocabulary, string) {
-	kwFile := s.cfg.Prefs().Vision.Nsfw.KeywordsFile
+	kwFile := s.cfg.Tuning().Vision.Nsfw.KeywordsFile
 	s.vocabMu.Lock()
 	defer s.vocabMu.Unlock()
 	if s.vocabLoaded && s.vocabKey == kwFile && s.vocabPath != "" {
@@ -83,7 +83,8 @@ func (s *Service) loadNSFWVocabulary() (nsfwVocabulary, string) {
 	resolvedPath, st := s.resolveRepoOrDataFile(kwFile)
 	var mtime, size int64
 	if st != nil {
-		mtime, size = st.ModTime().UnixNano(), st.Size()
+		mtime = st.ModTime().UnixNano()
+		size = st.Size()
 	}
 	if s.vocabLoaded && s.vocabKey == kwFile && s.vocabPath == resolvedPath && s.vocabMtime == mtime && s.vocabSize == size {
 		return s.vocabCached, s.vocabHash
@@ -100,7 +101,8 @@ func (s *Service) loadNSFWVocabulary() (nsfwVocabulary, string) {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") || idx <= 0 {
 			continue
 		}
-		kind, rest := strings.ToLower(strings.TrimSpace(trimmed[:idx])), trimmed[idx+1:]
+		kind := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+		rest := trimmed[idx+1:]
 		switch kind {
 		case "explicit":
 			if k := canonicalKeyword(rest); k != "" {
@@ -117,7 +119,13 @@ func (s *Service) loadNSFWVocabulary() (nsfwVocabulary, string) {
 		}
 	}
 	hashHex := hex.EncodeToString(sum[:])
-	s.vocabLoaded, s.vocabKey, s.vocabPath, s.vocabMtime, s.vocabSize, s.vocabHash, s.vocabCached = true, kwFile, resolvedPath, mtime, size, hashHex, vocab
+	s.vocabLoaded = true
+	s.vocabKey = kwFile
+	s.vocabPath = resolvedPath
+	s.vocabMtime = mtime
+	s.vocabSize = size
+	s.vocabHash = hashHex
+	s.vocabCached = vocab
 	return vocab, hashHex
 }
 
@@ -128,11 +136,12 @@ func (s *Service) ThresholdSignature() string {
 
 func (s *Service) thresholdSignatureWithHash(kwSHA string) string {
 	nsfwPrefs := s.cfg.Prefs().Vision.Nsfw
-	fast := nsfwPrefs.Fast
+	nsfwTuning := s.cfg.Tuning().Vision.Nsfw
+	fast := nsfwTuning.Fast
 	sum := sha256.Sum256([]byte(fmt.Sprintf(
 		"%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%d|%s",
-		nsfwPrefs.ExplicitThreshold, nsfwPrefs.ExplicitCooccurMin, nsfwPrefs.SuggestiveCooccurMin,
-		nsfwPrefs.RatingExplicitMin, nsfwPrefs.RatingQuestionableMin, fast.ExplicitScore,
+		nsfwPrefs.ExplicitThreshold, nsfwTuning.ExplicitCooccurMin, nsfwTuning.SuggestiveCooccurMin,
+		nsfwTuning.RatingExplicitMin, nsfwTuning.RatingQuestionableMin, fast.ExplicitScore,
 		fast.TorsoRatioMin, fast.SuggestiveScore, fast.SkinRatioMin, fast.SampleSide, kwSHA,
 	)))
 	return hex.EncodeToString(sum[:])
@@ -188,7 +197,8 @@ func evalSafetyChunkQ(ctx context.Context, q store.Querier, chunk []string, sig 
 			_ = ovRows.Close()
 			return sErr
 		}
-		lvl, sc := contract.SafetyLevel(lvlStr), 0.0
+		lvl := contract.SafetyLevel(lvlStr)
+		sc := 0.0
 		if lvl != contract.SafetySafe {
 			sc = 1.0
 		}
@@ -295,7 +305,8 @@ func (s *Service) MediaPolicyBlocked(ctx context.Context, access auth.Access, sh
 	}
 	var blocked, blurred bool
 	if !access.IsOwner() && (access.Images() == contract.ImgNone || access.Images() == contract.ImgMetadataOnly) {
-		blocked, blurred = true, true
+		blocked = true
+		blurred = true
 	} else {
 		isSafe := safety.Level == contract.SafetySafe
 		switch effPolicy {
@@ -309,18 +320,20 @@ func (s *Service) MediaPolicyBlocked(ctx context.Context, access auth.Access, sh
 		}
 	}
 	safety.Blurred = blurred
-	enqueued := safety.Level == contract.SafetyUnknown && s.enqueueBackgroundNSFWScan(ctx, sha, "policy_gate") == nil
+	enqueued := safety.Level == contract.SafetyUnknown && s.EnqueueBackgroundNSFWScan(context.WithoutCancel(ctx), sha, "policy_gate") == nil
 	return contract.MediaPolicyDecision{SHA256: sha, Policy: effPolicy, Safety: safety, Blocked: blocked, Blurred: blurred, Enqueued: enqueued}, nil
 }
 
-func (s *Service) enqueueBackgroundNSFWScan(ctx context.Context, sha, reason string) error {
-	if s.work == nil {
+// EnqueueBackgroundNSFWScan schedules asynchronous fast content-safety screening for sha if no scan job is already active.
+func (s *Service) EnqueueBackgroundNSFWScan(ctx context.Context, sha, reason string) error {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	if s.work == nil || sha == "" {
 		return nil
 	}
 	now := formatTS(time.Now().UTC())
 	return s.work.Change(ctx, func(c *work.Change) error {
-		var status string
-		if err := c.Tx().QueryRowContext(ctx, `SELECT status FROM vision_queue WHERE sha256 = ?`, sha).Scan(&status); err == nil && (status == "queued" || status == "running") {
+		var activeCount int
+		if err := c.Tx().QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE kind = ? AND resource_id = ? AND status IN ('queued', 'running')`, jobKindVisionScan, sha).Scan(&activeCount); err == nil && activeCount > 0 {
 			return nil
 		}
 		if _, err := c.Tx().ExecContext(ctx, `INSERT INTO vision_queue (sha256, reason, status, queued_at, updated_at) VALUES (?, ?, 'queued', ?, ?) ON CONFLICT(sha256) DO UPDATE SET reason = excluded.reason, status = 'queued', updated_at = excluded.updated_at`,
@@ -344,7 +357,8 @@ func (s *Service) SetNSFWOverride(ctx context.Context, _ auth.Access, in contrac
 	if lvl != "" && lvl != contract.SafetySafe && lvl != contract.SafetyQuestionable && lvl != contract.SafetyExplicit {
 		return contract.SafetyView{}, diag.NewFault(contract.ErrValidation, "invalid override level", map[string]any{"level": string(in.Level)})
 	}
-	now, resRef := formatTS(time.Now().UTC()), &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
+	now := formatTS(time.Now().UTC())
+	resRef := &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		var execErr error
 		if lvl == "" {
@@ -402,14 +416,16 @@ func (s *Service) scanSingleNSFW(ctx context.Context, access auth.Access, sha st
 		}
 		source = contract.SafetySourceFast
 	}
-	sig, now, resRef := s.ThresholdSignature(), formatTS(time.Now().UTC()), &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
+	sig := s.ThresholdSignature()
+	now := formatTS(time.Now().UTC())
+	resRef := &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		if _, err := c.Tx().ExecContext(ctx, `INSERT INTO media_nsfw_cache (sha256, threshold_sig, level, score, source, evaluated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sha256, threshold_sig) DO UPDATE SET level = excluded.level, score = excluded.score, source = excluded.source, evaluated_at = excluded.evaluated_at WHERE media_nsfw_cache.source != 'pixai' OR excluded.source = 'pixai'`,
 			sha, sig, string(lvl), score, string(source), now); err != nil {
 			return err
 		}
 		_, _ = c.Tx().ExecContext(ctx, `UPDATE vision_queue SET status = 'succeeded', updated_at = ? WHERE sha256 = ?`, now, sha)
-		c.Emit(contract.EventResourceChanged{Resource: *resRef, Action: "updated"}, []string{"vision", "assets"}, resRef, contract.SensMetadata)
+		c.Emit(contract.EventResourceChanged{Resource: *resRef, Action: "updated"}, []string{"vision", "assets", "runs", "studio", "lora"}, resRef, contract.SensMetadata)
 		return nil
 	}); err != nil {
 		return contract.SafetyView{}, err
@@ -419,6 +435,7 @@ func (s *Service) scanSingleNSFW(ctx context.Context, access auth.Access, sha st
 
 func (s *Service) evaluateTagSafety(tags []contract.AssetTagScore) (contract.SafetyLevel, float64) {
 	prefs := s.cfg.Prefs().Vision.Nsfw
+	nsfwTun := s.cfg.Tuning().Vision.Nsfw
 	vocab, _ := s.loadNSFWVocabulary()
 	var maxExp, maxQuest, expCoMax, suggCoMax float64
 	var expCoCnt, suggCoCnt int
@@ -426,12 +443,12 @@ func (s *Service) evaluateTagSafety(tags []contract.AssetTagScore) (contract.Saf
 		lowTag := canonicalKeyword(ts.Tag)
 		switch lowTag {
 		case "rating:explicit", "explicit":
-			if ts.Score >= prefs.RatingExplicitMin && ts.Score > maxExp {
+			if ts.Score >= nsfwTun.RatingExplicitMin && ts.Score > maxExp {
 				maxExp = ts.Score
 			}
 			continue
 		case "rating:questionable", "questionable", "rating:sensitive":
-			if ts.Score >= prefs.RatingQuestionableMin && ts.Score > maxQuest {
+			if ts.Score >= nsfwTun.RatingQuestionableMin && ts.Score > maxQuest {
 				maxQuest = ts.Score
 			}
 			continue
@@ -441,12 +458,12 @@ func (s *Service) evaluateTagSafety(tags []contract.AssetTagScore) (contract.Saf
 			if ts.Score >= prefs.ExplicitThreshold && ts.Score > maxExp {
 				maxExp = ts.Score
 			}
-			if ts.Score >= prefs.ExplicitCooccurMin {
+			if ts.Score >= nsfwTun.ExplicitCooccurMin {
 				expCoCnt++
 				expCoMax = max(expCoMax, ts.Score)
 			}
 		case "suggestive":
-			if ts.Score >= prefs.SuggestiveCooccurMin {
+			if ts.Score >= nsfwTun.SuggestiveCooccurMin {
 				suggCoCnt++
 				suggCoMax = max(suggCoMax, ts.Score)
 			}

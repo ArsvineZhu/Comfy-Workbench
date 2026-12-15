@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Search } from "lucide-react";
 import type { TagEntry } from "@comfy-workbench/protocol";
+import type { MessageKey } from "../../../infra/i18n";
 import { callOp } from "../../../infra/ipc";
 import { cn } from "../../../ui";
 import { canonicalTagName } from "../model/studioDocument";
 import { formatTagPostCount, useStudioText } from "../model/studioText";
 
-const CATEGORY_LABELS: Readonly<Record<number, string>> = {
-  0: "General",
-  1: "Artist",
-  3: "Series",
-  4: "Character",
-  5: "Meta",
+const CATEGORY_MESSAGE_KEYS: Readonly<Record<number, MessageKey>> = {
+  0: "studio.generalTags",
+  1: "studio.artistTags",
+  3: "studio.copyrightTags",
+  4: "studio.characterTags",
+  5: "studio.metaTags",
 };
 
 const EMPTY_CANDIDATES: readonly TagEntry[] = [];
@@ -29,7 +30,7 @@ export function TagQuickAddInput({
   className,
   onAddRaw,
 }: TagQuickAddInputProps): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<readonly TagEntry[]>(EMPTY_CANDIDATES);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -54,9 +55,10 @@ export function TagQuickAddInput({
       })
         .then((res) => {
           if (seq !== reqSeqRef.current) return;
-          setCandidates(res.items);
+          const items = Array.isArray(res?.items) ? res.items : EMPTY_CANDIDATES;
+          setCandidates(items);
           setActiveIndex(0);
-          setOpen(res.items.length > 0);
+          setOpen(items.length > 0);
         })
         .catch(() => {
           if (seq !== reqSeqRef.current) return;
@@ -71,7 +73,11 @@ export function TagQuickAddInput({
 
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
-      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
+      if (
+        rootRef.current &&
+        event.target instanceof Node &&
+        !rootRef.current.contains(event.target)
+      ) {
         setOpen(false);
       }
     };
@@ -89,6 +95,7 @@ export function TagQuickAddInput({
     setCandidates(EMPTY_CANDIDATES);
     setOpen(false);
   };
+
   const commitCandidate = (entry: TagEntry) => {
     const formatted = entry.tag.replace(/_/g, " ");
     onAddRaw(formatted, entry);
@@ -96,6 +103,7 @@ export function TagQuickAddInput({
     setCandidates(EMPTY_CANDIDATES);
     setOpen(false);
   };
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (dropdownOpen) {
@@ -156,59 +164,65 @@ export function TagQuickAddInput({
           onFocus={() => {
             if (visibleCandidates.length > 0) setOpen(true);
           }}
-          placeholder={
-            placeholder ??
-            tr("studio.quickTagHint", "Enter English or Chinese tags, separated by commas…")
-          }
-          aria-label={tr("studio.tag", "Tag")}
+          placeholder={placeholder ?? t("studio.quickTagHint")}
+          aria-label={t("studio.tag")}
           className="studio-quick-add__input"
         />
         {trimmed ? (
           <button
             type="button"
             onClick={commitRawInput}
-            aria-label={tr("studio.addTag", "Add tag")}
+            aria-label={t("studio.addTag")}
             className="studio-quick-add__submit"
           >
             <Plus className="h-3 w-3" />
-            <span>{tr("studio.add", "Add")}</span>
+            <span>{t("studio.add")}</span>
           </button>
         ) : null}
       </div>
       {dropdownOpen ? (
         <div
           role="listbox"
-          aria-label={tr("studio.offlineDictionary", "Tag suggestions")}
+          aria-label={t("studio.offlineDictionary")}
           className="studio-quick-add__dropdown"
         >
-          {visibleCandidates.map((item, idx) => (
-            <button
-              key={item.tag}
-              type="button"
-              role="option"
-              aria-selected={idx === activeIndex}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                commitCandidate(item);
-              }}
-              className={cn(
-                "studio-quick-add__option",
-                idx === activeIndex && "studio-quick-add__option--active",
-              )}
-            >
-              <span className="studio-quick-add__option-main">
-                <span className="studio-quick-add__option-tag">
-                  {item.redacted ? "•••" : item.tag.replace(/_/g, " ")}
+          {visibleCandidates.map((item, idx) => {
+            const catKey = CATEGORY_MESSAGE_KEYS[item.category] ?? "studio.tag";
+            return (
+              <button
+                key={item.tag}
+                type="button"
+                role="option"
+                aria-selected={idx === activeIndex}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  commitCandidate(item);
+                }}
+                className={cn(
+                  "studio-quick-add__option",
+                  idx === activeIndex && "studio-quick-add__option--active",
+                )}
+              >
+                <span className="studio-quick-add__option-main">
+                  <span className="studio-quick-add__option-tag">
+                    {item.redacted ? "•••" : item.tag.replace(/_/g, " ")}
+                  </span>
+                  {item.zh && !item.redacted ? (
+                    <span className="studio-quick-add__option-zh">{item.zh}</span>
+                  ) : null}
+                  {item.custom ? (
+                    <span className="studio-quick-add__option-custom">
+                      {t("studio.customTagBadge")}
+                    </span>
+                  ) : null}
                 </span>
-                {item.zh && !item.redacted ? <span className="studio-quick-add__option-zh">{item.zh}</span> : null}
-                {item.custom ? <span className="studio-quick-add__option-custom">Custom</span> : null}
-              </span>
-              <span className="studio-quick-add__option-meta">
-                <span>{CATEGORY_LABELS[item.category] ?? "Tag"}</span>
-                {item.count > 0 ? <span>{formatTagPostCount(item.count)}</span> : null}
-              </span>
-            </button>
-          ))}
+                <span className="studio-quick-add__option-meta">
+                  <span>{t(catKey)}</span>
+                  {item.count > 0 ? <span>{formatTagPostCount(item.count)}</span> : null}
+                </span>
+              </button>
+            );
+          })}
         </div>
       ) : null}
     </div>

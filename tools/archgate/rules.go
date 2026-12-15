@@ -35,6 +35,7 @@ type AllowConfig struct {
 	MagicConstantFiles []string            `toml:"magic_constant_files"`
 	DomainAdapters     map[string][]string `toml:"domain_adapters"`
 }
+
 type pkgClass struct{ layer, name, rel string }
 
 var (
@@ -70,6 +71,7 @@ func toSet(items ...string) map[string]bool {
 	}
 	return m
 }
+
 func checkWorkspace(rootDir, modPath string, allow AllowConfig) ([]Violation, error) {
 	violations, err := checkFilesystemRules(rootDir)
 	if err != nil {
@@ -105,6 +107,7 @@ func checkWorkspace(rootDir, modPath string, allow AllowConfig) ([]Violation, er
 	})
 	return slices.Compact(violations), nil
 }
+
 func checkFilesystemRules(rootDir string) ([]Violation, error) {
 	var violations []Violation
 	for _, top := range []string{"cmd", "internal", "tools"} {
@@ -121,7 +124,8 @@ func checkFilesystemRules(rootDir string) ([]Violation, error) {
 			if relErr != nil {
 				rel = path
 			}
-			relSlash, nameLower := filepath.ToSlash(rel), strings.ToLower(d.Name())
+			relSlash := filepath.ToSlash(rel)
+			nameLower := strings.ToLower(d.Name())
 			if d.IsDir() {
 				if isProd && bannedPkgOrDirNames[nameLower] {
 					violations = append(violations, Violation{Rule: "AG-07", File: relSlash, Message: fmt.Sprintf("forbidden package directory name %q", d.Name())})
@@ -157,6 +161,7 @@ func checkFilesystemRules(rootDir string) ([]Violation, error) {
 	}
 	return violations, nil
 }
+
 func classifyPackage(pkgPath, modPath string) (pkgClass, bool) {
 	if pkgPath == modPath {
 		return pkgClass{layer: "root"}, false
@@ -191,6 +196,7 @@ func classifyPackage(pkgPath, modPath string) (pkgClass, bool) {
 	}
 	return pkgClass{}, false
 }
+
 func isImportAllowed(from, to pkgClass, allow AllowConfig) (bool, string) {
 	switch {
 	case from.layer == "tests":
@@ -222,9 +228,11 @@ func isImportAllowed(from, to pkgClass, allow AllowConfig) (bool, string) {
 		return false, fmt.Sprintf("layering DAG violation: %s (%s) may not import %s (%s)", from.rel, from.layer, to.rel, to.layer)
 	}
 }
+
 func checkSingleUseRule(rootDir, authPath, storePath, diagPath string, pkg *packages.Package, ident *ast.Ident, obj types.Object, isDomain, isDomOrAdap, checkWP bool) []Violation {
 	var out []Violation
-	pkgPath, name := obj.Pkg().Path(), obj.Name()
+	pkgPath := obj.Pkg().Path()
+	name := obj.Name()
 	if isDomain && pkgPath == authPath && obj.Parent() == obj.Pkg().Scope() && !allowedDomainAuthSymbols[name] {
 		out = append(out, posViolation(rootDir, pkg.Fset, ident.Pos(), "AG-02", fmt.Sprintf("domain package %s may not reference internal/auth.%s", pkg.PkgPath, name)))
 	}
@@ -250,10 +258,14 @@ func checkSingleUseRule(rootDir, authPath, storePath, diagPath string, pkg *pack
 	}
 	return out
 }
+
 func checkTypeInfoRules(rootDir, modPath string, pkg *packages.Package, from pkgClass) []Violation {
 	var violations []Violation
-	authPath, storePath, diagPath := modPath+"/internal/auth", modPath+"/internal/store", modPath+"/internal/diag"
-	isDomain, isDomOrAdap := from.layer == "domain", from.layer == "domain" || from.layer == "adapter"
+	authPath := modPath + "/internal/auth"
+	storePath := modPath + "/internal/store"
+	diagPath := modPath + "/internal/diag"
+	isDomain := from.layer == "domain"
+	isDomOrAdap := from.layer == "domain" || from.layer == "adapter"
 	checkWP := !slices.Contains([]string{"tests", "store", "work", "host"}, from.layer)
 	if !isDomain && !isDomOrAdap && !checkWP {
 		return nil
@@ -281,6 +293,7 @@ func checkTypeInfoRules(rootDir, modPath string, pkg *packages.Package, from pkg
 	}
 	return violations
 }
+
 func extractNamedTypesFromPkg(t types.Type, targetPkgPath string) []string {
 	var found []string
 	visited := map[types.Type]bool{}
@@ -317,10 +330,12 @@ func extractNamedTypesFromPkg(t types.Type, targetPkgPath string) []string {
 	walk(t)
 	return found
 }
+
 func posViolation(rootDir string, fset *token.FileSet, pos token.Pos, rule, msg string) Violation {
 	p := fset.Position(pos)
 	return Violation{Rule: rule, File: relNodeFile(rootDir, fset, pos), Line: p.Line, Col: p.Column, Message: msg}
 }
+
 func relNodeFile(rootDir string, fset *token.FileSet, pos token.Pos) string {
 	p := fset.Position(pos)
 	if r, err := filepath.Rel(rootDir, p.Filename); err == nil {
@@ -328,6 +343,7 @@ func relNodeFile(rootDir string, fset *token.FileSet, pos token.Pos) string {
 	}
 	return filepath.ToSlash(p.Filename)
 }
+
 func relPackageFile(rootDir string, pkg *packages.Package) string {
 	if len(pkg.GoFiles) == 0 {
 		return pkg.PkgPath

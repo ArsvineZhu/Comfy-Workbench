@@ -102,7 +102,8 @@ class NvmeStagerTests(unittest.TestCase):
                         self.end_headers()
                         return
                 start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
-                start, end = int(start_s), int(end_s)
+                start = int(start_s)
+                end = int(end_s)
                 chunk = payload[start : end + 1]
                 self.send_response(206)
                 self.send_header("Content-Length", str(len(chunk)))

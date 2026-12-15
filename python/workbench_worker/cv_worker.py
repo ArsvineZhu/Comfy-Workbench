@@ -28,10 +28,8 @@ def build_cv_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | None 
     def handle(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         if not (img := Path(r.require_str(p, "imagePath"))).is_file():
             raise r.WorkerRpcError(f"Image not found: {img}", error_code="INVALID_INPUT", code=r.INVALID_PARAMS)
-        mc, ft = (
-            r.require_int(p, "maxColors", min_value=1, max_value=12),
-            r.require_float(p, "familyThreshold", min_value=0.01),
-        )
+        mc = r.require_int(p, "maxColors", min_value=1, max_value=12)
+        ft = r.require_float(p, "familyThreshold", min_value=0.01)
         jnd = r.require_float(p, "jnd", min_value=0.01)
         ctx.check_cancelled()
         _preload_native_libs()

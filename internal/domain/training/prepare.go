@@ -47,7 +47,8 @@ func (s *Service) Prepare(ctx context.Context, access auth.Access, in contract.L
 	blacklist := s.buildBlacklistSet(detail.Config)
 	trigger := strings.TrimSpace(detail.Summary.TriggerWord)
 	triggerNorm := normalizeTagToken(trigger)
-	activeImages, maskedImages := 0, 0
+	activeImages := 0
+	maskedImages := 0
 	for idx, item := range detail.Items {
 		if item.Excluded {
 			continue
@@ -99,7 +100,8 @@ func (s *Service) Prepare(ctx context.Context, access auth.Access, in contract.L
 	if err != nil {
 		return contract.LoraPreparedDatasetView{}, err
 	}
-	datasetTOMLPath, trainTOMLPath := filepath.Join(outDir, "dataset.toml"), filepath.Join(outDir, "train_config.toml")
+	datasetTOMLPath := filepath.Join(outDir, "dataset.toml")
+	trainTOMLPath := filepath.Join(outDir, "train_config.toml")
 	dsBytes, err := s.RenderDatasetTOML(plan, subsetDir, hasMasks)
 	if err != nil {
 		return contract.LoraPreparedDatasetView{}, err
@@ -121,9 +123,11 @@ func (s *Service) Prepare(ctx context.Context, access auth.Access, in contract.L
 		AlphaMaskEnabled: hasMasks, MaskedLossEnabled: plan.MaskedLoss,
 	}, nil
 }
+
 func buildAlphaMaskedNRGBA(src image.Image, rects []contract.WatermarkRect) *image.NRGBA {
 	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
+	w := b.Dx()
+	h := b.Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := range h {
 		for x := range w {
@@ -132,8 +136,10 @@ func buildAlphaMaskedNRGBA(src image.Image, rects []contract.WatermarkRect) *ima
 		}
 	}
 	for _, rect := range rects {
-		x0, y0 := max(0, min(w, int(math.Floor(rect.X*float64(w))))), max(0, min(h, int(math.Floor(rect.Y*float64(h)))))
-		x1, y1 := max(0, min(w, int(math.Ceil((rect.X+rect.W)*float64(w))))), max(0, min(h, int(math.Ceil((rect.Y+rect.H)*float64(h)))))
+		x0 := max(0, min(w, int(math.Floor(rect.X*float64(w)))))
+		y0 := max(0, min(h, int(math.Floor(rect.Y*float64(h)))))
+		x1 := max(0, min(w, int(math.Ceil((rect.X+rect.W)*float64(w)))))
+		y1 := max(0, min(h, int(math.Ceil((rect.Y+rect.H)*float64(h)))))
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {
 				px := dst.NRGBAAt(x, y)
@@ -144,6 +150,7 @@ func buildAlphaMaskedNRGBA(src image.Image, rects []contract.WatermarkRect) *ima
 	}
 	return dst
 }
+
 func encodeLosslessPNG(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
@@ -152,11 +159,14 @@ func encodeLosslessPNG(img image.Image) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
 func isPNGHeader(raw []byte) bool {
 	return len(raw) >= (1<<3) && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4e && raw[3] == 0x47
 }
+
 func cleanItemCaption(tokens []string, trigger, triggerNorm string, blacklist map[string]bool) string {
-	seen, out := map[string]bool{}, []string{}
+	seen := map[string]bool{}
+	out := []string{}
 	if trigger != "" && triggerNorm != "" {
 		seen[triggerNorm], out = true, append(out, trigger)
 	}
@@ -168,6 +178,7 @@ func cleanItemCaption(tokens []string, trigger, triggerNorm string, blacklist ma
 	}
 	return strings.Join(out, ", ")
 }
+
 func archiveDirectoryTarGz(srcDir, dstTarGz string) error {
 	absDst, _ := filepath.Abs(dstTarGz)
 	var buf bytes.Buffer

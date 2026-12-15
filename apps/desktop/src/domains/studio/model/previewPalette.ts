@@ -91,7 +91,8 @@ export function extractDominantPreviewPalette(
     const lo = Math.min(r, g, b);
     const chroma = hi - lo;
     if (hi < 26 || chroma < 12) continue;
-    const rawHue = hi === r ? (g - b) / chroma : hi === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4;
+    const rawHue =
+      hi === r ? (g - b) / chroma : hi === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4;
     const bucketIdx = (Math.round(rawHue * (HUE_BUCKETS / 6)) + HUE_BUCKETS) % HUE_BUCKETS;
     const bucket = buckets[bucketIdx];
     if (!bucket) continue;

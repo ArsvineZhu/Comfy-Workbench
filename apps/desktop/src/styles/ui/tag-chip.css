@@ -1,0 +1,99 @@
+@layer components {
+  .ui-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.22rem 0.48rem;
+    border-radius: 0.45rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--fg-primary);
+    font-family: var(--font-tag);
+    font-size: 11px;
+    transition: border-color var(--motion-quick) var(--motion-ease);
+  }
+
+  .ui-tag-chip:hover {
+    border-color: var(--border-strong);
+  }
+
+  .ui-tag-chip__main {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .ui-tag-chip__text {
+    font-family: var(--font-mono);
+    font-weight: 500;
+  }
+
+  .ui-tag-chip__zh {
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+
+  .ui-tag-chip__meta {
+    border-radius: 0.25rem;
+    background: var(--bg-surface);
+    padding-inline: 0.25rem;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--fg-muted);
+  }
+
+  .ui-tag-chip[data-tone="added"] {
+    border-color: color-mix(in srgb, var(--geist-green) 48%, transparent);
+    background: var(--geist-green-soft);
+  }
+
+  .ui-tag-chip[data-tone="negative"] {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--geist-red) 34%, var(--border-hairline));
+    background: color-mix(in srgb, var(--geist-red) 6%, var(--bg-elevated));
+  }
+
+  .ui-tag-chip[data-diagnostic="warning"] {
+    box-shadow: inset 3px 0 0 var(--geist-amber);
+    background: var(--geist-amber-soft);
+    border-color: color-mix(in srgb, var(--geist-amber) 55%, var(--border-hairline));
+  }
+
+  .ui-tag-chip[data-diagnostic="error"] {
+    box-shadow: inset 3px 0 0 #f97316;
+    background: color-mix(in srgb, #f97316 14%, var(--bg-elevated));
+    border-color: color-mix(in srgb, #f97316 62%, var(--border-hairline));
+  }
+
+  .ui-tag-chip[data-diagnostic="warning"] .ui-tag-chip__diag-icon {
+    color: var(--geist-amber);
+  }
+
+  .ui-tag-chip[data-diagnostic="error"] .ui-tag-chip__diag-icon {
+    color: #f97316;
+  }
+
+  /* NSFW keeps a prominent red border even when shield is off, orthogonal to diagnostics. */
+  .ui-tag-chip[data-nsfw="true"] {
+    border-color: color-mix(in srgb, var(--geist-red) 82%, transparent);
+  }
+
+  .ui-tag-chip[data-redacted="true"] {
+    background: var(--tag-nsfw-soft);
+    color: var(--tag-nsfw);
+  }
+
+  .ui-tag-chip[data-muted="true"] {
+    background: var(--bg-subtle);
+    color: var(--fg-muted);
+    text-decoration: line-through;
+    opacity: 0.58;
+  }
+
+  .ui-tag-chip[data-highlighted="true"] {
+    outline: 2px solid var(--geist-amber);
+    outline-offset: 1px;
+  }
+}

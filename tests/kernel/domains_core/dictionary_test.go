@@ -1,21 +1,22 @@
 package domains_core_test
 
 import (
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/domain/dictionary"
 	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/domain/dictionary"
 )
 
 func TestDictionaryRealCSVSearchSpellCustomOverlayAndLint(t *testing.T) {
 	env := newTestEnv(t, nil)
-	owner, ctx, cacheFile := auth.OwnerCaller(), context.Background(), filepath.Join(env.dir, "cache", "dictionary.wbdict.zst")
+	owner := auth.OwnerCaller()
+	ctx := context.Background()
+	cacheFile := filepath.Join(env.dir, "cache", "dictionary.wbdict.zst")
 	if st, err := os.Stat(cacheFile); err != nil || st.Size() == 0 {
 		t.Fatalf("expected non-empty dictionary zstd cache at %s, err=%v", cacheFile, err)
 	}
@@ -44,7 +45,9 @@ func TestDictionaryRealCSVSearchSpellCustomOverlayAndLint(t *testing.T) {
 	pos := []contract.TagToken{{ID: "p1", Raw: "day", Enabled: true}, {ID: "p2", Raw: "night", Enabled: true}, {ID: "p3", Raw: "solo", Enabled: true}, {ID: "p4", Raw: "multiple_girls", Enabled: true}, {ID: "p5", Raw: "smile", Enabled: true}, {ID: "p6", Raw: "(smile:1.1)", Enabled: true}, {ID: "p7", Raw: "long_hiar", Enabled: true}, {ID: "p8", Raw: "<lora:my_style:0.8>", Enabled: true}, {ID: "p9", Raw: "custom_artist_xyz", Enabled: true}, {ID: "p10", Raw: "(broken_weight:abc)", Enabled: true}}
 	diags, err := env.dict.LintPrompt(ctx, pos, []contract.TagToken{{ID: "n1", Raw: "smile", Enabled: true}})
 	must(t, err)
-	kinds, codes, sawSpell := map[string]bool{}, map[string]bool{}, false
+	kinds := map[string]bool{}
+	codes := map[string]bool{}
+	sawSpell := false
 	for _, d := range diags {
 		kinds[d.Kind], codes[d.Code] = true, true
 		failIf(t, slices.Contains(d.Tags, "<lora:my_style:0.8>") || slices.Contains(d.Tags, "custom_artist_xyz"), "exempt or whitelisted tag should not trigger diagnostic: %+v", d)
@@ -62,4 +65,7 @@ func TestDictionaryRealCSVSearchSpellCustomOverlayAndLint(t *testing.T) {
 	rawRulesBytes, err := os.ReadFile(filepath.Join(env.dir, "lint_rules.json"))
 	must(t, err)
 	failIf(t, strings.Contains(strings.ToLower(string(rawRulesBytes)), "version"), "lint_rules.json must not contain version fields: %s", string(rawRulesBytes))
+	for _, nsfwTag := range []string{"cleft_of_venus", "breasts", "undressing", "underwear"} {
+		failIf(t, !env.dict.IsRedactedTag(nsfwTag), "expected %q to be classified as NSFW tag", nsfwTag)
+	}
 }

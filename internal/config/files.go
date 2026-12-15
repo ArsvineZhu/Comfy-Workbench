@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,9 +16,6 @@ import (
 	"strings"
 
 	toml "github.com/pelletier/go-toml/v2"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 const (
@@ -59,6 +58,7 @@ func (directFileCommitter) CommitFile(_ context.Context, path string, data []byt
 	}
 	return nil
 }
+
 func loadCarrierOverlay(filePath string, carrier contract.ConfigCarrier, format fileFormat, byKey map[string]compiledSetting, validPrefixes, otherPrefixes map[string]bool) (map[string]any, error) {
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
@@ -98,6 +98,7 @@ func loadCarrierOverlay(filePath string, carrier contract.ConfigCarrier, format 
 	flat := make(map[string]any)
 	return flat, flattenAndValidateMap(filePath, "", root, carrier, true, byKey, validPrefixes, otherPrefixes, flat)
 }
+
 func deepestOtherSection(base string, node map[string]any, otherPrefixes map[string]bool) string {
 	if len(node) == 1 {
 		for k, v := range node {
@@ -110,6 +111,7 @@ func deepestOtherSection(base string, node map[string]any, otherPrefixes map[str
 	}
 	return base
 }
+
 func flattenAndValidateMap(filePath, prefix string, node map[string]any, carrier contract.ConfigCarrier, strictInt bool, byKey map[string]compiledSetting, validPrefixes, otherPrefixes map[string]bool, out map[string]any) error {
 	for seg, rawVal := range node {
 		keyPath := joinKey(prefix, seg)
@@ -150,8 +152,10 @@ func flattenAndValidateMap(filePath, prefix string, node map[string]any, carrier
 	}
 	return nil
 }
+
 func marshalCarrierFile(carrier contract.ConfigCarrier, ordered []compiledSetting, persisted map[string]any) ([]byte, error) {
-	nested, count := make(map[string]any), 0
+	nested := make(map[string]any)
+	count := 0
 	for _, entry := range ordered {
 		val, ok := persisted[entry.desc.Key]
 		if entry.desc.Carrier != carrier || !ok || valuesEqual(entry.desc.Kind, val, entry.desc.Default) {
@@ -161,7 +165,8 @@ func marshalCarrierFile(carrier contract.ConfigCarrier, ordered []compiledSettin
 			src, _ := val.([]string)
 			val = slices.Clone(src)
 		}
-		parts, curr := strings.Split(entry.desc.Key, "."), nested
+		parts := strings.Split(entry.desc.Key, ".")
+		curr := nested
 		for i, seg := range parts {
 			if i == len(parts)-1 {
 				curr[seg] = val
@@ -188,12 +193,14 @@ func marshalCarrierFile(carrier contract.ConfigCarrier, ordered []compiledSettin
 	raw, err := json.MarshalIndent(nested, "", "  ")
 	return append(raw, '\n'), err
 }
+
 func joinKey(prefix, seg string) string {
 	if prefix == "" {
 		return seg
 	}
 	return prefix + "." + seg
 }
+
 func validationFault(filePath, keyPath, msg string) error {
 	params := make(map[string]any, 2)
 	if filePath != "" {

@@ -144,6 +144,9 @@
     "PromptRequestParams": {
       "type": "object",
       "properties": {
+        "confirmOnly": {
+          "type": "boolean"
+        },
         "id": {
           "$ref": "#/$defs/RpcId"
         },
@@ -157,6 +160,9 @@
           "type": "boolean"
         },
         "title": {
+          "type": "string"
+        },
+        "url": {
           "type": "string"
         }
       },

@@ -357,8 +357,12 @@ type ControlField struct {
 	NodeID     string   `json:"nodeId"`
 	NodeTitle  string   `json:"nodeTitle"`
 	InputName  string   `json:"inputName"`
+	Label      string   `json:"label,omitempty"`
+	LabelEn    string   `json:"labelEn,omitempty"`
 	Group      string   `json:"group"`
 	Kind       string   `json:"kind"` // "enum" | "int" | "float" | "bool" | "string" | "image"
+	Advanced   bool     `json:"advanced,omitempty"`
+	EnabledBy  string   `json:"enabledBy,omitempty"`
 	Default    any      `json:"default,omitempty"`
 	Min        *float64 `json:"min,omitempty"`
 	Max        *float64 `json:"max,omitempty"`

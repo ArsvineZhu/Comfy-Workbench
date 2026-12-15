@@ -71,7 +71,8 @@ def has_remote_traceback(output: str) -> bool:
 
 
 def parse_marker_json(output: str, begin_marker: str, end_marker: str, *, label: str = "Colab") -> dict[str, object]:
-    start, end = output.find(begin_marker), output.find(end_marker)
+    start = output.find(begin_marker)
+    end = output.find(end_marker)
     if start < 0 or end <= start:
         raise ColabCliError(f"Unexpected {label} payload:\n{output}")
     if not isinstance(parsed := json.loads(output[start + len(begin_marker) : end].strip()), dict):
@@ -157,7 +158,8 @@ def upload_chunked_or_ssh(
         else upload_fn
     )
     stream_ctx, total_size = _open_payload(payload)
-    total_parts, part_fs_paths = max(1, math.ceil(total_size / upload_part_bytes)), list[str]()
+    total_parts = max(1, math.ceil(total_size / upload_part_bytes))
+    part_fs_paths = list[str]()
     try:
         with tempfile.TemporaryDirectory(prefix="colab_parts_") as tmp_dir, stream_ctx as stream:
             tmp_root = Path(tmp_dir)

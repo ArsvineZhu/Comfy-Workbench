@@ -2,15 +2,6 @@ package generation
 
 import (
 	"bytes"
-	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"fmt"
-	"io"
-	"strings"
-	"sync"
-	"time"
-
 	"comfy-workbench/internal/adapter/comfyui"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/catalog"
@@ -19,26 +10,108 @@ import (
 	"comfy-workbench/internal/diag"
 	"comfy-workbench/internal/store"
 	"comfy-workbench/internal/work"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
 )
 
 const (
 	idRandBytes   = 0x08
 	generationDDL = `
-CREATE TABLE runs (submission_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, batch_id TEXT NOT NULL, instance_kind TEXT NOT NULL, instance_name TEXT NOT NULL, instance_url TEXT NOT NULL, prompt_id TEXT NOT NULL, workflow_id TEXT NOT NULL, state TEXT NOT NULL, title TEXT NOT NULL, positive TEXT NOT NULL, negative TEXT NOT NULL, params_json TEXT NOT NULL, error_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE runs (
+	submission_id TEXT PRIMARY KEY,
+	job_id TEXT NOT NULL,
+	batch_id TEXT NOT NULL,
+	instance_kind TEXT NOT NULL,
+	instance_name TEXT NOT NULL,
+	instance_url TEXT NOT NULL,
+	prompt_id TEXT NOT NULL,
+	workflow_id TEXT NOT NULL,
+	state TEXT NOT NULL,
+	title TEXT NOT NULL,
+	positive TEXT NOT NULL,
+	negative TEXT NOT NULL,
+	params_json TEXT NOT NULL,
+	error_json TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
 CREATE INDEX idx_runs_created_at ON runs(created_at DESC);
-CREATE TABLE run_inputs (run_id TEXT NOT NULL REFERENCES runs(submission_id) ON DELETE CASCADE, position INTEGER NOT NULL, binding_key TEXT NOT NULL, node_id TEXT NOT NULL, input_name TEXT NOT NULL, filename TEXT NOT NULL, uploaded_name TEXT NOT NULL, asset_sha256 TEXT NOT NULL, PRIMARY KEY (run_id, position));
-CREATE TABLE run_outputs (run_id TEXT NOT NULL REFERENCES runs(submission_id) ON DELETE CASCADE, position INTEGER NOT NULL, node_id TEXT NOT NULL, image_type TEXT NOT NULL, filename TEXT NOT NULL, subfolder TEXT NOT NULL, stage TEXT NOT NULL, asset_sha256 TEXT NOT NULL, instance_url TEXT NOT NULL, PRIMARY KEY (run_id, position));
-CREATE TABLE batches (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('single', 'collection')), collection_id TEXT NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL, instance_kind TEXT NOT NULL, instance_name TEXT NOT NULL, instance_url TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE run_inputs (
+	run_id TEXT NOT NULL REFERENCES runs(submission_id) ON DELETE CASCADE,
+	position INTEGER NOT NULL,
+	binding_key TEXT NOT NULL,
+	node_id TEXT NOT NULL,
+	input_name TEXT NOT NULL,
+	filename TEXT NOT NULL,
+	uploaded_name TEXT NOT NULL,
+	asset_sha256 TEXT NOT NULL,
+	PRIMARY KEY (run_id, position)
+);
+
+CREATE TABLE run_outputs (
+	run_id TEXT NOT NULL REFERENCES runs(submission_id) ON DELETE CASCADE,
+	position INTEGER NOT NULL,
+	node_id TEXT NOT NULL,
+	image_type TEXT NOT NULL,
+	filename TEXT NOT NULL,
+	subfolder TEXT NOT NULL,
+	stage TEXT NOT NULL,
+	asset_sha256 TEXT NOT NULL,
+	instance_url TEXT NOT NULL,
+	PRIMARY KEY (run_id, position)
+);
+
+CREATE TABLE batches (
+	id TEXT PRIMARY KEY,
+	job_id TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('single', 'collection')),
+	collection_id TEXT NOT NULL,
+	title TEXT NOT NULL,
+	state TEXT NOT NULL,
+	instance_kind TEXT NOT NULL,
+	instance_name TEXT NOT NULL,
+	instance_url TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
 CREATE INDEX idx_batches_created_at ON batches(created_at DESC);
-CREATE TABLE batch_items (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE, position INTEGER NOT NULL, run_id TEXT NOT NULL, scene_id TEXT NOT NULL, title TEXT NOT NULL, workflow_name TEXT NOT NULL, request_json TEXT NOT NULL, seed INTEGER, status TEXT NOT NULL, error_code TEXT NOT NULL, attempts INTEGER NOT NULL);
-CREATE INDEX idx_batch_items_batch_pos ON batch_items(batch_id, position ASC);`
+
+CREATE TABLE batch_items (
+	id TEXT PRIMARY KEY,
+	batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+	position INTEGER NOT NULL,
+	run_id TEXT NOT NULL,
+	scene_id TEXT NOT NULL,
+	title TEXT NOT NULL,
+	workflow_name TEXT NOT NULL,
+	request_json TEXT NOT NULL,
+	seed INTEGER,
+	status TEXT NOT NULL,
+	error_code TEXT NOT NULL,
+	attempts INTEGER NOT NULL
+);
+CREATE INDEX idx_batch_items_batch_pos ON batch_items(batch_id, position ASC);
+`
 )
 
 func SchemaFragment() store.Fragment {
 	return store.Fragment{
-		Owner:  "generation",
-		DDL:    generationDDL,
-		Tables: map[string]store.DataClass{"runs": store.ClassUser, "run_inputs": store.ClassUser, "run_outputs": store.ClassUser, "batches": store.ClassUser, "batch_items": store.ClassWorking},
+		Owner: "generation",
+		DDL:   generationDDL,
+		Tables: map[string]store.DataClass{
+			"runs":        store.ClassUser,
+			"run_inputs":  store.ClassUser,
+			"run_outputs": store.ClassUser,
+			"batches":     store.ClassUser,
+			"batch_items": store.ClassWorking,
+		},
 	}
 }
 
@@ -68,13 +141,15 @@ type Options struct {
 }
 
 type activeRunHandle struct {
-	jobID             contract.JobID
-	baseURL, promptID string
+	jobID    contract.JobID
+	baseURL  string
+	promptID string
 }
 
 type activeBatchHandle struct {
-	jobID, currentChildID contract.JobID
-	currentRunID          string
+	jobID          contract.JobID
+	currentChildID contract.JobID
+	currentRunID   string
 }
 
 type Service struct {
@@ -89,6 +164,9 @@ type Service struct {
 	mu            sync.Mutex
 	activeRuns    map[string]activeRunHandle
 	activeBatches map[string]activeBatchHandle
+	previewMu     sync.RWMutex
+	previews      map[string]ephemeralPreviewEntry
+	previewOrder  []string
 }
 
 func New(opts Options) (*Service, error) {
@@ -96,9 +174,17 @@ func New(opts Options) (*Service, error) {
 		return nil, diag.NewFault(contract.ErrInternal, "generation.New requires DB, Work, Comfy, and Compiler", nil)
 	}
 	s := &Service{
-		db: opts.DB, blobs: opts.Blobs, work: opts.Work, cfg: opts.Config,
-		comfy: opts.Comfy, compiler: opts.Compiler, targets: opts.Targets, assets: opts.Assets,
-		activeRuns: map[string]activeRunHandle{}, activeBatches: map[string]activeBatchHandle{},
+		db:            opts.DB,
+		blobs:         opts.Blobs,
+		work:          opts.Work,
+		cfg:           opts.Config,
+		comfy:         opts.Comfy,
+		compiler:      opts.Compiler,
+		targets:       opts.Targets,
+		assets:        opts.Assets,
+		activeRuns:    map[string]activeRunHandle{},
+		activeBatches: map[string]activeBatchHandle{},
+		previews:      map[string]ephemeralPreviewEntry{},
 	}
 	opts.Work.RegisterJob(work.JobKind{Name: contract.JobGenerationRun, Domain: contract.DomainLocalGPU, Run: s.executeRunJob})
 	opts.Work.RegisterJob(work.JobKind{Name: contract.JobGenerationRunRemote, Domain: contract.DomainRemoteSession, Run: s.executeRunJob})
@@ -146,50 +232,144 @@ func batchRefFromInput(in any) *contract.ResourceRef {
 }
 
 func (s *Service) RegisterOps(cat *catalog.Catalog) {
-	runsR, runsW := auth.Area(contract.AreaRuns, contract.PermRead), auth.Area(contract.AreaRuns, contract.PermWrite)
-	catalog.Register[contract.RunSubmitRequest, contract.RunView](cat, catalog.Descriptor{Name: "runs.submit", Summary: "Submit a single 4-phase ComfyUI generation run", Req: runsW, Risk: catalog.RiskNormal},
+	cat.RegisterMediaReader(contract.MediaPreview, s.ReadPreviewStream)
+	runsR := auth.Area(contract.AreaRuns, contract.PermRead)
+	runsW := auth.Area(contract.AreaRuns, contract.PermWrite)
+	catalog.Register[contract.RunSubmitRequest, contract.RunView](
+		cat,
+		catalog.Descriptor{
+			Name:    "runs.submit",
+			Summary: "Submit a single 4-phase ComfyUI generation run",
+			Req:     runsW,
+			Risk:    catalog.RiskNormal,
+		},
 		func(ctx context.Context, x *catalog.CallCtx, in contract.RunSubmitRequest) (contract.RunView, error) {
 			return s.SubmitRun(ctx, x.Access.CallerID(), in)
-		})
-	catalog.Register[contract.BatchSubmitRequest, contract.BatchView](cat, catalog.Descriptor{Name: "runs.submitBatch", Summary: "Submit a single-scene seed/control sweep or multi-scene collection batch", Req: runsW, Risk: catalog.RiskNormal},
+		},
+	)
+	catalog.Register[contract.BatchSubmitRequest, contract.BatchView](
+		cat,
+		catalog.Descriptor{
+			Name:    "runs.submitBatch",
+			Summary: "Submit a single-scene seed/control sweep or multi-scene collection batch",
+			Req:     runsW,
+			Risk:    catalog.RiskNormal,
+		},
 		func(ctx context.Context, x *catalog.CallCtx, in contract.BatchSubmitRequest) (contract.BatchView, error) {
 			return s.SubmitBatch(ctx, x.Access, in)
-		})
-	catalog.Register[runIDInput, contract.RunView](cat, catalog.Descriptor{Name: "runs.cancel", Summary: "Cancel a queued or running ComfyUI generation run and send /interrupt", Req: runsW, Risk: catalog.RiskNormal, Positional: []string{"submissionId"}, Resource: runRefFromInput},
+		},
+	)
+	catalog.Register[runIDInput, contract.RunView](
+		cat,
+		catalog.Descriptor{
+			Name:       "runs.cancel",
+			Summary:    "Cancel a queued or running ComfyUI generation run and send /interrupt",
+			Req:        runsW,
+			Risk:       catalog.RiskNormal,
+			Positional: []string{"submissionId"},
+			Resource:   runRefFromInput,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in runIDInput) (contract.RunView, error) {
 			return s.CancelRun(ctx, in.SubmissionID)
-		})
-	catalog.Register[batchIDInput, contract.BatchView](cat, catalog.Descriptor{Name: "runs.cancelBatch", Summary: "Cancel an active or queued batch sweep", Req: runsW, Risk: catalog.RiskNormal, Positional: []string{"id"}, Resource: batchRefFromInput},
+		},
+	)
+	catalog.Register[batchIDInput, contract.BatchView](
+		cat,
+		catalog.Descriptor{
+			Name:       "runs.cancelBatch",
+			Summary:    "Cancel an active or queued batch sweep",
+			Req:        runsW,
+			Risk:       catalog.RiskNormal,
+			Positional: []string{"id"},
+			Resource:   batchRefFromInput,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in batchIDInput) (contract.BatchView, error) {
 			return s.CancelBatch(ctx, in.ID)
-		})
-	catalog.Register[listInput, runsListOutput](cat, catalog.Descriptor{Name: "runs.list", Summary: "List generation runs ordered newest-first", Req: runsR, Risk: catalog.RiskRead},
+		},
+	)
+	catalog.Register[listInput, runsListOutput](
+		cat,
+		catalog.Descriptor{
+			Name:    "runs.list",
+			Summary: "List generation runs ordered newest-first",
+			Req:     runsR,
+			Risk:    catalog.RiskRead,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in listInput) (runsListOutput, error) {
 			items, err := s.ListRuns(ctx, in.Limit)
 			return runsListOutput{Runs: items}, err
-		})
-	catalog.Register[runIDInput, contract.RunView](cat, catalog.Descriptor{Name: "runs.get", Summary: "Get full details and outputs for a generation run", Req: runsR, Risk: catalog.RiskRead, Positional: []string{"submissionId"}, Resource: runRefFromInput},
+		},
+	)
+	catalog.Register[runIDInput, contract.RunView](
+		cat,
+		catalog.Descriptor{
+			Name:       "runs.get",
+			Summary:    "Get full details and outputs for a generation run",
+			Req:        runsR,
+			Risk:       catalog.RiskRead,
+			Positional: []string{"submissionId"},
+			Resource:   runRefFromInput,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in runIDInput) (contract.RunView, error) {
 			return s.GetRun(ctx, in.SubmissionID)
-		})
-	catalog.Register[runIDInput, []contract.RunInputItem](cat, catalog.Descriptor{Name: "runs.inputs", Summary: "List compiled and uploaded input assets for a generation run", Req: runsR, Risk: catalog.RiskRead, Positional: []string{"submissionId"}, Resource: runRefFromInput},
+		},
+	)
+	catalog.Register[runIDInput, []contract.RunInputItem](
+		cat,
+		catalog.Descriptor{
+			Name:       "runs.inputs",
+			Summary:    "List compiled and uploaded input assets for a generation run",
+			Req:        runsR,
+			Risk:       catalog.RiskRead,
+			Positional: []string{"submissionId"},
+			Resource:   runRefFromInput,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in runIDInput) ([]contract.RunInputItem, error) {
 			return s.GetRunInputs(ctx, in.SubmissionID)
-		})
-	catalog.Register[runIDInput, deleteRunOutput](cat, catalog.Descriptor{Name: "runs.delete", Summary: "Delete a completed or cancelled generation run record", Req: runsW, Risk: catalog.RiskNormal, Positional: []string{"submissionId"}, Resource: runRefFromInput},
+		},
+	)
+	catalog.Register[runIDInput, deleteRunOutput](
+		cat,
+		catalog.Descriptor{
+			Name:       "runs.delete",
+			Summary:    "Delete a completed or cancelled generation run record",
+			Req:        runsW,
+			Risk:       catalog.RiskNormal,
+			Positional: []string{"submissionId"},
+			Resource:   runRefFromInput,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in runIDInput) (deleteRunOutput, error) {
 			err := s.DeleteRun(ctx, in.SubmissionID)
 			return deleteRunOutput{Deleted: err == nil, SubmissionID: in.SubmissionID}, err
-		})
-	catalog.Register[listInput, batchesListOutput](cat, catalog.Descriptor{Name: "batches.list", Summary: "List generation batches ordered newest-first", Req: runsR, Risk: catalog.RiskRead},
+		},
+	)
+	catalog.Register[listInput, batchesListOutput](
+		cat,
+		catalog.Descriptor{
+			Name:    "batches.list",
+			Summary: "List generation batches ordered newest-first",
+			Req:     runsR,
+			Risk:    catalog.RiskRead,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in listInput) (batchesListOutput, error) {
 			items, err := s.ListBatches(ctx, in.Limit)
 			return batchesListOutput{Batches: items}, err
-		})
-	catalog.Register[batchIDInput, contract.BatchView](cat, catalog.Descriptor{Name: "batches.get", Summary: "Get full details and item statuses for a generation batch", Req: runsR, Risk: catalog.RiskRead, Positional: []string{"id"}, Resource: batchRefFromInput},
+		},
+	)
+	catalog.Register[batchIDInput, contract.BatchView](
+		cat,
+		catalog.Descriptor{
+			Name:       "batches.get",
+			Summary:    "Get full details and item statuses for a generation batch",
+			Req:        runsR,
+			Risk:       catalog.RiskRead,
+			Positional: []string{"id"},
+			Resource:   batchRefFromInput,
+		},
 		func(ctx context.Context, _ *catalog.CallCtx, in batchIDInput) (contract.BatchView, error) {
 			return s.GetBatch(ctx, in.ID)
-		})
+		},
+	)
 }
 
 func (s *Service) resolveTarget(ctx context.Context) (contract.ComputeTarget, error) {
@@ -199,7 +379,8 @@ func (s *Service) resolveTarget(ctx context.Context) (contract.ComputeTarget, er
 			return contract.ComputeTarget{}, err
 		}
 		if strings.TrimSpace(tgt.BaseURL) != "" {
-			tgt.Kind, tgt.Name = firstNonEmpty(tgt.Kind, "local"), firstNonEmpty(tgt.Name, firstNonEmpty(tgt.Kind, "local"))
+			tgt.Kind = firstNonEmpty(tgt.Kind, "local")
+			tgt.Name = firstNonEmpty(tgt.Name, tgt.Kind)
 			return tgt, nil
 		}
 	}
@@ -207,7 +388,13 @@ func (s *Service) resolveTarget(ctx context.Context) (contract.ComputeTarget, er
 	if s.cfg != nil {
 		prefs = s.cfg.Prefs()
 	}
-	return contract.ComputeTarget{ID: "local", Kind: "local", Name: "Local ComfyUI", BaseURL: fmt.Sprintf("http://%s:%d", firstNonEmpty(prefs.Compute.Local.Host, "127.0.0.1"), prefs.Compute.Local.Port), Online: true}, nil
+	return contract.ComputeTarget{
+		ID:      "local",
+		Kind:    "local",
+		Name:    "Local ComfyUI",
+		BaseURL: fmt.Sprintf("http://%s:%d", firstNonEmpty(prefs.Compute.Local.Host, "127.0.0.1"), prefs.Compute.Local.Port),
+		Online:  true,
+	}, nil
 }
 
 func jobKindForTarget(targetKind string) string {
@@ -251,7 +438,9 @@ func mintID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
-func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+func formatTS(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
 
 func parseTS(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, s)

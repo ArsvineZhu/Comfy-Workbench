@@ -1,12 +1,31 @@
 import { useRef, useState } from "react";
 import { Download, Plus, Trash2, Upload } from "lucide-react";
 import type {
-  CollectionBundle, CollectionSummary, LintRule, LintRulesDocument, PromptBasePreset, StoredCollection,
+  CollectionBundle,
+  CollectionSummary,
+  LintRule,
+  LintRulesDocument,
+  PromptBasePreset,
+  StoredCollection,
   StoredPreset,
 } from "@comfy-workbench/protocol";
 import {
-  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Select,
-  SelectContent, SelectItem, SelectTrigger, SelectValue, Slider, Switch, cn,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Slider,
+  Switch,
+  cn,
 } from "../../../ui";
 import { createBasePreset, mintStudioId, tokensFromCommaList } from "../model/studioDocument";
 import { formatWorkbenchErrorMessage, shortModelLabel, useStudioText } from "../model/studioText";
@@ -25,8 +44,8 @@ function buildPresetFormDraft(presetKey: string, stored: StoredPreset | null): P
     return {
       presetKey,
       title: stored.preset.title,
-      styleRaw: stored.preset.styleTokens.map((t) => t.raw).join(", "),
-      negativeRaw: stored.preset.negativeTokens.map((t) => t.raw).join(", "),
+      styleRaw: stored.preset.styleTokens.map((tok) => tok.raw).join(", "),
+      negativeRaw: stored.preset.negativeTokens.map((tok) => tok.raw).join(", "),
       styleLoraName: stored.preset.styleLora?.name ?? "",
       styleLoraStrength: stored.preset.styleLora?.strength ?? 1.0,
     };
@@ -58,14 +77,21 @@ export function PresetLibraryModal({
   readonly activePresetId?: string;
   readonly loraChoices: readonly string[];
   readonly onApplyPresetToCollection: (presetId: string) => void;
-  readonly onSavePreset: (preset: PromptBasePreset, expectedRevision?: string) => Promise<StoredPreset>;
+  readonly onSavePreset: (
+    preset: PromptBasePreset,
+    expectedRevision?: string,
+  ) => Promise<StoredPreset>;
   readonly onDeletePreset: (id: string) => Promise<void>;
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }): React.JSX.Element {
-  const { tr } = useStudioText();
-  const [selectedId, setSelectedId] = useState<string | null>(activePresetId ?? presets[0]?.preset.id ?? null);
+  const { t } = useStudioText();
+  const [selectedId, setSelectedId] = useState<string | null>(
+    activePresetId ?? presets[0]?.preset.id ?? null,
+  );
   const selectedStored = presets.find((p) => p.preset.id === selectedId) ?? null;
-  const presetKey = selectedStored ? `${selectedStored.preset.id}:${selectedStored.revision}` : "__new__";
+  const presetKey = selectedStored
+    ? `${selectedStored.preset.id}:${selectedStored.revision}`
+    : "__new__";
 
   const [editedDraft, setEditedDraft] = useState<PresetFormDraft | null>(null);
   const [saving, setSaving] = useState(false);
@@ -82,7 +108,7 @@ export function PresetLibraryModal({
   const handleSave = async () => {
     const cleanTitle = draft.title.trim();
     if (!cleanTitle) {
-      onNotify(tr("studio.presetNameRequired", "Enter a preset name"), "error");
+      onNotify(t("studio.presetNameRequired"), "error");
       return;
     }
     setSaving(true);
@@ -101,7 +127,7 @@ export function PresetLibraryModal({
       const saved = await onSavePreset(payload, selectedStored?.revision);
       setEditedDraft(null);
       setSelectedId(saved.preset.id);
-      onNotify(tr("studio.presetSaved", "Base preset saved"));
+      onNotify(t("studio.presetSaved"));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
     } finally {
@@ -113,23 +139,34 @@ export function PresetLibraryModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="studio-preset-dialog">
         <DialogHeader>
-          <DialogTitle>{tr("studio.presetLibrary", "Style and base preset library")}</DialogTitle>
-          <DialogDescription>
-            {tr("studio.presetLibraryHelp", "Reusable quality, style, and negative prompt presets inherited by collections.")}
-          </DialogDescription>
+          <DialogTitle>{t("studio.presetLibrary")}</DialogTitle>
+          <DialogDescription>{t("studio.presetLibraryHelp")}</DialogDescription>
         </DialogHeader>
         <div className="studio-preset-dialog__grid">
           <div className="studio-preset-dialog__list">
-            <Button size="sm" variant="secondary" onClick={() => { setEditedDraft(null); setSelectedId(null); }}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setEditedDraft(null);
+                setSelectedId(null);
+              }}
+            >
               <Plus className="h-3.5 w-3.5" />
-              <span>{tr("studio.newPreset", "New preset")}</span>
+              <span>{t("studio.newPreset")}</span>
             </Button>
             {presets.map((sp) => (
               <button
                 key={sp.preset.id}
                 type="button"
-                onClick={() => { setEditedDraft(null); setSelectedId(sp.preset.id); }}
-                className={cn("studio-preset-row", selectedId === sp.preset.id && "studio-preset-row--active")}
+                onClick={() => {
+                  setEditedDraft(null);
+                  setSelectedId(sp.preset.id);
+                }}
+                className={cn(
+                  "studio-preset-row",
+                  selectedId === sp.preset.id && "studio-preset-row--active",
+                )}
               >
                 <span className="truncate">{sp.preset.title}</span>
               </button>
@@ -137,17 +174,21 @@ export function PresetLibraryModal({
           </div>
           <div className="studio-preset-dialog__editor">
             <div className="studio-form-field">
-              <span>{tr("studio.presetName", "Preset name")}</span>
+              <span>{t("studio.presetName")}</span>
               <Input
                 value={draft.title}
                 onChange={(e) => patchDraft({ title: e.target.value })}
-                placeholder={tr("studio.presetNameExample", "e.g. NoobAI V-Pred Base")}
+                placeholder={t("studio.presetNameExample")}
               />
             </div>
             <div className="studio-form-field">
               <div className="studio-form-field__head">
-                <span>{tr("studio.styleLora", "Optional Style LoRA")}</span>
-                {draft.styleLoraName ? <span className="font-mono text-[11px]">{draft.styleLoraStrength.toFixed(2)}×</span> : null}
+                <span>{t("studio.styleLora")}</span>
+                {draft.styleLoraName ? (
+                  <span className="font-mono text-[11px]">
+                    {draft.styleLoraStrength.toFixed(2)}×
+                  </span>
+                ) : null}
               </div>
               {loraChoices.length > 0 ? (
                 <Select
@@ -158,9 +199,11 @@ export function PresetLibraryModal({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">{tr("studio.none", "None")}</SelectItem>
+                    <SelectItem value="__none__">{t("studio.none")}</SelectItem>
                     {loraChoices.map((l) => (
-                      <SelectItem key={l} value={l}>{shortModelLabel(l) || l}</SelectItem>
+                      <SelectItem key={l} value={l}>
+                        {shortModelLabel(l) || l}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -168,7 +211,7 @@ export function PresetLibraryModal({
                 <Input
                   value={draft.styleLoraName}
                   onChange={(e) => patchDraft({ styleLoraName: e.target.value })}
-                  placeholder="style_lora.safetensors (optional)"
+                  placeholder={t("studio.styleLoraOptionalPlaceholder")}
                   className="font-mono text-xs"
                 />
               )}
@@ -178,13 +221,13 @@ export function PresetLibraryModal({
                   min={-1.5}
                   max={2.0}
                   step={0.05}
-                  aria-label="Preset style LoRA weight"
+                  aria-label={t("studio.presetStyleLoraWeightAria")}
                   onValueChange={(styleLoraStrength) => patchDraft({ styleLoraStrength })}
                 />
               ) : null}
             </div>
             <div className="studio-form-field">
-              <span>{tr("studio.positiveStyle", "Positive style & quality tags")}</span>
+              <span>{t("studio.positiveStyle")}</span>
               <textarea
                 rows={3}
                 value={draft.styleRaw}
@@ -193,7 +236,7 @@ export function PresetLibraryModal({
               />
             </div>
             <div className="studio-form-field">
-              <span>{tr("studio.baseNegative", "Base negative prompt")}</span>
+              <span>{t("studio.baseNegative")}</span>
               <textarea
                 rows={3}
                 value={draft.negativeRaw}
@@ -210,12 +253,15 @@ export function PresetLibraryModal({
                     disabled={saving}
                     onClick={() =>
                       void onDeletePreset(selectedStored.preset.id)
-                        .then(() => { setEditedDraft(null); setSelectedId(null); })
+                        .then(() => {
+                          setEditedDraft(null);
+                          setSelectedId(null);
+                        })
                         .catch((err) => onNotify(formatWorkbenchErrorMessage(err), "error"))
                     }
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>{tr("studio.deletePreset", "Delete")}</span>
+                    <span>{t("studio.deletePreset")}</span>
                   </Button>
                 ) : null}
                 {selectedStored ? (
@@ -227,12 +273,18 @@ export function PresetLibraryModal({
                       onOpenChange(false);
                     }}
                   >
-                    {tr("studio.applyPreset", "Apply to current collection")}
+                    {t("studio.applyPreset")}
                   </Button>
                 ) : null}
               </div>
-              <Button size="sm" variant="primary" shape="pill" disabled={saving} onClick={() => void handleSave()}>
-                {saving ? tr("studio.saving", "Saving…") : tr("studio.savePreset", "Save preset")}
+              <Button
+                size="sm"
+                variant="primary"
+                shape="pill"
+                disabled={saving}
+                onClick={() => void handleSave()}
+              >
+                {saving ? t("studio.saving") : t("studio.savePreset")}
               </Button>
             </div>
           </div>
@@ -256,12 +308,15 @@ export function BundleImportExportModal({
   readonly collections: readonly CollectionSummary[];
   readonly presetsCount: number;
   readonly onExportBundle: (ids?: readonly string[]) => Promise<CollectionBundle>;
-  readonly onImportBundle: (bundle: CollectionBundle) => Promise<{ readonly collections: readonly StoredCollection[] }>;
+  readonly onImportBundle: (
+    bundle: CollectionBundle,
+  ) => Promise<{ readonly collections: readonly StoredCollection[] }>;
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
+
   const handleDownloadBundle = async () => {
     setBusy(true);
     try {
@@ -277,7 +332,10 @@ export function BundleImportExportModal({
         URL.revokeObjectURL(url);
       }
       onNotify(
-        tr("studio.bundleExported", "Exported {collections} collections and {presets} presets", { collections: bundle.collections.length, presets: bundle.presets?.length ?? 0 }),
+        t("studio.bundleExported", {
+          collections: bundle.collections.length,
+          presets: bundle.presets?.length ?? 0,
+        }),
       );
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -285,6 +343,7 @@ export function BundleImportExportModal({
       setBusy(false);
     }
   };
+
   const handleUploadFile = async (file: File) => {
     setBusy(true);
     try {
@@ -292,7 +351,10 @@ export function BundleImportExportModal({
       const parsed = JSON.parse(rawText) as CollectionBundle;
       const res = await onImportBundle(parsed);
       onNotify(
-        tr("studio.bundleImported", "Imported {added} collections", { added: res.collections.length, skipped: 0 }),
+        t("studio.bundleImported", {
+          added: res.collections.length,
+          skipped: 0,
+        }),
       );
       onOpenChange(false);
     } catch (err) {
@@ -306,24 +368,31 @@ export function BundleImportExportModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{tr("studio.bundleTitle", "Portable Collection Bundle")}</DialogTitle>
-          <DialogDescription>
-            {tr("studio.bundleDescription", "Export or import collections and linked base presets as a portable JSON bundle.")}
-          </DialogDescription>
+          <DialogTitle>{t("studio.bundleTitle")}</DialogTitle>
+          <DialogDescription>{t("studio.bundleDescription")}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
           <div className="studio-panel-card">
-            <div className="text-xs font-semibold">{tr("studio.exportAll", "Export everything")}</div>
+            <div className="text-xs font-semibold">{t("studio.exportAll")}</div>
             <div className="text-[11px] text-[var(--fg-muted)]">
-              {collections.length} collections · {presetsCount} presets
+              {t("studio.bundleCounts", {
+                collections: collections.length,
+                presets: presetsCount,
+              })}
             </div>
-            <Button size="sm" variant="primary" shape="pill" disabled={busy} onClick={() => void handleDownloadBundle()}>
+            <Button
+              size="sm"
+              variant="primary"
+              shape="pill"
+              disabled={busy}
+              onClick={() => void handleDownloadBundle()}
+            >
               <Download className="h-3.5 w-3.5" />
-              <span>{tr("studio.downloadBundle", "Download JSON bundle")}</span>
+              <span>{t("studio.downloadBundle")}</span>
             </Button>
           </div>
           <div className="studio-panel-card">
-            <div className="text-xs font-semibold">{tr("studio.importFromFile", "Import from file")}</div>
+            <div className="text-xs font-semibold">{t("studio.importFromFile")}</div>
             <input
               ref={fileRef}
               type="file"
@@ -335,9 +404,14 @@ export function BundleImportExportModal({
                 e.target.value = "";
               }}
             />
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => fileRef.current?.click()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => fileRef.current?.click()}
+            >
               <Upload className="h-3.5 w-3.5" />
-              <span>{tr("studio.selectBundle", "Choose a JSON bundle…")}</span>
+              <span>{t("studio.selectBundle")}</span>
             </Button>
           </div>
         </div>
@@ -371,7 +445,7 @@ export function LintRulesModal({
   readonly onSaveLintRules: (doc: LintRulesDocument) => Promise<LintRulesDocument>;
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const [editedDoc, setEditedDoc] = useState<LintRulesDocDraft | null>(null);
   const [newRule, setNewRule] = useState<NewRuleFormDraft>({
     label: "",
@@ -394,33 +468,54 @@ export function LintRulesModal({
   const handleAddRule = () => {
     const cleanLabel = newRule.label.trim();
     if (!cleanLabel) {
-      onNotify(tr("studio.ruleNameRequired", "Enter a rule name"), "error");
+      onNotify(t("studio.ruleNameRequired"), "error");
       return;
     }
-    const leftList = newRule.leftRaw.split(",").map((s) => s.trim()).filter(Boolean);
-    const rightList = newRule.rightRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const leftList = newRule.leftRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rightList = newRule.rightRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
     if (newRule.kind === "mutuallyExclusive") {
       if (leftList.length < 2) {
-        onNotify(tr("studio.exclusiveRuleMin", "An exclusion rule needs at least two comma-separated tags"), "error");
+        onNotify(t("studio.exclusiveRuleMin"), "error");
         return;
       }
       setEditedDoc({
         ...docDraft,
         rules: [
           ...docDraft.rules,
-          { id: mintStudioId("rule"), kind: "mutuallyExclusive", label: cleanLabel, severity: "warning", tags: leftList, enabled: true },
+          {
+            id: mintStudioId("rule"),
+            kind: "mutuallyExclusive",
+            label: cleanLabel,
+            severity: "warning",
+            tags: leftList,
+            enabled: true,
+          },
         ],
       });
     } else {
       if (leftList.length === 0 || rightList.length === 0) {
-        onNotify(tr("studio.contradictionRuleRequired", "Enter tags on both sides of the contradiction rule"), "error");
+        onNotify(t("studio.contradictionRuleRequired"), "error");
         return;
       }
       setEditedDoc({
         ...docDraft,
         rules: [
           ...docDraft.rules,
-          { id: mintStudioId("rule"), kind: "contradiction", label: cleanLabel, severity: "warning", left: leftList, right: rightList, enabled: true },
+          {
+            id: mintStudioId("rule"),
+            kind: "contradiction",
+            label: cleanLabel,
+            severity: "warning",
+            left: leftList,
+            right: rightList,
+            enabled: true,
+          },
         ],
       });
     }
@@ -430,10 +525,13 @@ export function LintRulesModal({
   const handleSave = async () => {
     setSaving(true);
     try {
-      const exemptPatterns = docDraft.exemptRaw.split(",").map((s) => s.trim()).filter(Boolean);
+      const exemptPatterns = docDraft.exemptRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       await onSaveLintRules({ exemptPatterns, rules: docDraft.rules });
       setEditedDoc(null);
-      onNotify(tr("studio.rulesSaved", "Conflict rules saved"));
+      onNotify(t("studio.rulesSaved"));
       onOpenChange(false);
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -446,18 +544,16 @@ export function LintRulesModal({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="studio-rules-dialog">
         <DialogHeader>
-          <DialogTitle>{tr("studio.lintRules", "Semantic conflict rules")}</DialogTitle>
-          <DialogDescription>
-            {tr("studio.lintRulesDescription", "Configure mutually exclusive sets, contradiction pairs, and regex exemptions.")}
-          </DialogDescription>
+          <DialogTitle>{t("studio.lintRules")}</DialogTitle>
+          <DialogDescription>{t("studio.lintRulesDescription")}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
           <div className="studio-form-field">
-            <span>{tr("studio.exceptionPatterns", "Exempt regex patterns")}</span>
+            <span>{t("studio.exceptionPatterns")}</span>
             <Input
               value={docDraft.exemptRaw}
               onChange={(e) => setEditedDoc({ ...docDraft, exemptRaw: e.target.value })}
-              placeholder="^lora:, ^score_"
+              placeholder={t("studio.exemptRegexPlaceholder")}
               className="font-mono text-xs"
             />
           </div>
@@ -475,18 +571,20 @@ export function LintRulesModal({
                 <div className="flex items-center gap-2">
                   <Switch
                     checked={rule.enabled}
-                    aria-label={`Enable ${rule.label}`}
+                    aria-label={t("studio.enableRuleAria", { name: rule.label })}
                     onCheckedChange={(checked) =>
                       setEditedDoc({
                         ...docDraft,
-                        rules: docDraft.rules.map((r) => (r.id === rule.id ? { ...r, enabled: checked } : r)),
+                        rules: docDraft.rules.map((r) =>
+                          r.id === rule.id ? { ...r, enabled: checked } : r,
+                        ),
                       })
                     }
                   />
                   <Button
                     size="icon-sm"
                     variant="ghost"
-                    aria-label={`Delete ${rule.label}`}
+                    aria-label={t("studio.deleteRuleAria", { name: rule.label })}
                     onClick={() =>
                       setEditedDoc({
                         ...docDraft,
@@ -501,23 +599,28 @@ export function LintRulesModal({
             ))}
           </div>
           <div className="studio-panel-card">
-            <div className="text-xs font-semibold">{tr("studio.addCustomRule", "Add custom rule")}</div>
+            <div className="text-xs font-semibold">{t("studio.addCustomRule")}</div>
             <div className="studio-llm-grid">
               <Input
                 value={newRule.label}
                 onChange={(e) => setNewRule((prev) => ({ ...prev, label: e.target.value }))}
-                placeholder={tr("studio.ruleName", "Rule name")}
+                placeholder={t("studio.ruleName")}
               />
               <Select
                 value={newRule.kind}
-                onValueChange={(v) => setNewRule((prev) => ({ ...prev, kind: v as "mutuallyExclusive" | "contradiction" }))}
+                onValueChange={(v) =>
+                  setNewRule((prev) => ({
+                    ...prev,
+                    kind: v as "mutuallyExclusive" | "contradiction",
+                  }))
+                }
               >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="mutuallyExclusive">{tr("studio.mutuallyExclusive", "Mutually exclusive set")}</SelectItem>
-                  <SelectItem value="contradiction">{tr("studio.contradictoryGroups", "Contradictory groups")}</SelectItem>
+                  <SelectItem value="mutuallyExclusive">{t("studio.mutuallyExclusive")}</SelectItem>
+                  <SelectItem value="contradiction">{t("studio.contradictoryGroups")}</SelectItem>
                 </SelectContent>
               </Select>
               <Input
@@ -525,8 +628,8 @@ export function LintRulesModal({
                 onChange={(e) => setNewRule((prev) => ({ ...prev, leftRaw: e.target.value }))}
                 placeholder={
                   newRule.kind === "mutuallyExclusive"
-                    ? tr("studio.exclusiveRuleInput", "Tags, comma-separated")
-                    : tr("studio.leftRuleInput", "Left tags, comma-separated")
+                    ? t("studio.exclusiveRuleInput")
+                    : t("studio.leftRuleInput")
                 }
                 className="font-mono text-xs"
               />
@@ -534,23 +637,29 @@ export function LintRulesModal({
                 <Input
                   value={newRule.rightRaw}
                   onChange={(e) => setNewRule((prev) => ({ ...prev, rightRaw: e.target.value }))}
-                  placeholder={tr("studio.rightRuleInput", "Right tags, comma-separated")}
+                  placeholder={t("studio.rightRuleInput")}
                   className="font-mono text-xs"
                 />
               ) : null}
             </div>
             <Button size="sm" variant="secondary" onClick={handleAddRule}>
               <Plus className="h-3.5 w-3.5" />
-              <span>{tr("studio.addToList", "Add to list")}</span>
+              <span>{t("studio.addToList")}</span>
             </Button>
           </div>
         </div>
         <DialogFooter>
           <Button size="sm" variant="ghost" onClick={() => handleOpenChange(false)}>
-            {tr("studio.cancel", "Cancel")}
+            {t("studio.cancel")}
           </Button>
-          <Button size="sm" variant="primary" shape="pill" disabled={saving} onClick={() => void handleSave()}>
-            {saving ? tr("studio.saving", "Saving…") : tr("studio.saveRules", "Save rules")}
+          <Button
+            size="sm"
+            variant="primary"
+            shape="pill"
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
+            {saving ? t("studio.saving") : t("studio.saveRules")}
           </Button>
         </DialogFooter>
       </DialogContent>

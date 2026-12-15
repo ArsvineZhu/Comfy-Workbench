@@ -77,7 +77,9 @@ export function OpticalRevealCanvas({
         overlayMode: latest.mode === "reveal",
         dotsEnabled: true,
         colorMode: OPTICAL_REVEAL_DEFAULTS.colorMode,
-        hasPreview: Boolean(latest.mode === "reveal" && latest.sampleCanvas && latest.textureId > 0),
+        hasPreview: Boolean(
+          latest.mode === "reveal" && latest.sampleCanvas && latest.textureId > 0,
+        ),
         palette: smoothPaletteRef.current,
       });
     }
@@ -87,7 +89,10 @@ export function OpticalRevealCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const mq =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
     let rafId: number | null = null;
     let lastTime = performance.now();
     let active = true;
@@ -111,10 +116,16 @@ export function OpticalRevealCanvas({
       const latest = liveRef.current;
       syncUpload(renderer);
       const targetProgress = latest.mode === "wait" ? 0 : Math.min(1, Math.max(0, latest.progress));
-      smoothProgressRef.current = latest.mode === "wait" || targetProgress === 0
-        ? 0
-        : smoothProgressRef.current + (targetProgress - smoothProgressRef.current) * Math.min(1, dt * 6);
-      stepPalette(smoothPaletteRef.current, latest.palette ?? DEFAULT_PREVIEW_PALETTE, Math.min(1, dt * 5));
+      smoothProgressRef.current =
+        latest.mode === "wait" || targetProgress === 0
+          ? 0
+          : smoothProgressRef.current +
+            (targetProgress - smoothProgressRef.current) * Math.min(1, dt * 6);
+      stepPalette(
+        smoothPaletteRef.current,
+        latest.palette ?? DEFAULT_PREVIEW_PALETTE,
+        Math.min(1, dt * 5),
+      );
       renderer.draw({
         time: simTimeRef.current,
         density: OPTICAL_REVEAL_DEFAULTS.density,
@@ -124,7 +135,9 @@ export function OpticalRevealCanvas({
         overlayMode: latest.mode === "reveal",
         dotsEnabled: true,
         colorMode: OPTICAL_REVEAL_DEFAULTS.colorMode,
-        hasPreview: Boolean(latest.mode === "reveal" && latest.sampleCanvas && latest.textureId > 0),
+        hasPreview: Boolean(
+          latest.mode === "reveal" && latest.sampleCanvas && latest.textureId > 0,
+        ),
         palette: smoothPaletteRef.current,
       });
       rafId = window.requestAnimationFrame(tick);
@@ -171,7 +184,10 @@ export function OpticalRevealCanvas({
       didMountRef.current = true;
       return;
     }
-    if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
       drawStaticFrame();
     }
   }, [drawStaticFrame, mode, palette, progress, sampleCanvas, textureId]);

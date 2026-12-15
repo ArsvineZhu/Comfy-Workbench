@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,14 @@ from workbench_worker.colab_worker import build_colab_server
 
 _WORKER_PKG = Path(__file__).resolve().parent.parent / "workbench_worker"
 _FORBIDDEN_IMPORTS = frozenset({"sqlite3", "http.server", "fastapi", "starlette"})
+
+
+def _extract_injected_cfg(script_text: str) -> dict[str, object]:
+    m = re.search(r'_CFG_B64 = "([A-Za-z0-9+/=]+)"', script_text)
+    assert m is not None, "Missing injected _CFG_B64 in generated remote script"
+    decoded = json.loads(base64.b64decode(m.group(1)).decode("utf-8"))
+    assert isinstance(decoded, dict)
+    return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
 
 
 class ColabWorkerTests(unittest.TestCase):
@@ -145,18 +155,16 @@ class ColabWorkerTests(unittest.TestCase):
             ssh_mock.assert_called_once_with("sess", root / "id_ed25519", "cat > /content/out.tar.gz", stdin_path=src)
 
     def test_run_drivemount_interactive_unblocks_on_cancel(self) -> None:
-        cancel, real_popen = threading.Event(), subprocess.Popen
+        cancel = threading.Event()
+        real_popen = subprocess.Popen
 
         def spawn_sleeper(*_args: object, **_kwargs: object) -> subprocess.Popen[bytes]:
-            return cast(
-                "subprocess.Popen[bytes]",
-                real_popen(
-                    [sys.executable, "-c", "import time; time.sleep(30)"],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    bufsize=0,
-                ),
+            return real_popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
             )
 
         timer = threading.Timer(0.15, cancel.set)
@@ -178,8 +186,10 @@ class ColabWorkerTests(unittest.TestCase):
     def test_colab_worker_drivemount_prompt_bridge_and_rpc_methods(self) -> None:
         in_r, in_w = os.pipe()
         out_r, out_w = os.pipe()
-        s_in, c_in = os.fdopen(in_r, "rb", buffering=0), os.fdopen(in_w, "wb", buffering=0)
-        c_out, s_out = os.fdopen(out_r, "rb", buffering=0), os.fdopen(out_w, "wb", buffering=0)
+        s_in = os.fdopen(in_r, "rb", buffering=0)
+        c_in = os.fdopen(in_w, "wb", buffering=0)
+        c_out = os.fdopen(out_r, "rb", buffering=0)
+        s_out = os.fdopen(out_w, "wb", buffering=0)
         server = build_colab_server(stdin=s_in, stdout=s_out)
         thread = threading.Thread(target=lambda: server.serve_forever(protect_stdio=False), daemon=True)
         thread.start()
@@ -222,7 +232,9 @@ class ColabWorkerTests(unittest.TestCase):
                 p1 = cast("dict[str, object]", msg1["params"])
                 self.assertEqual(p1["title"], "Google Drive Authorization")
                 self.assertFalse(p1["secret"])
-                self.assertIn("https://accounts.google.com/o/oauth2/auth", str(p1["message"]))
+                self.assertTrue(p1.get("confirmOnly"))
+                self.assertEqual(p1.get("url"), "https://accounts.google.com/o/oauth2/auth")
+                self.assertEqual(p1["message"], "Confirm Google Drive mount")
                 send(
                     {
                         "jsonrpc": "2.0",
@@ -310,6 +322,207 @@ class ColabWorkerTests(unittest.TestCase):
                         }
                     )
                     self.assertEqual(recv()["result"], {"partPaths": ["/content/p.part0000"], "usedSshFallback": False})
+        finally:
+            c_in.close()
+            thread.join(timeout=5.0)
+            c_out.close()
+            s_in.close()
+            s_out.close()
+
+    def test_typed_cloud_runtime_rpc_methods_inject_real_remote_scripts(self) -> None:
+        in_r, in_w = os.pipe()
+        out_r, out_w = os.pipe()
+        s_in = os.fdopen(in_r, "rb", buffering=0)
+        c_in = os.fdopen(in_w, "wb", buffering=0)
+        c_out = os.fdopen(out_r, "rb", buffering=0)
+        s_out = os.fdopen(out_w, "wb", buffering=0)
+        server = build_colab_server(stdin=s_in, stdout=s_out)
+        thread = threading.Thread(target=lambda: server.serve_forever(protect_stdio=False), daemon=True)
+        thread.start()
+
+        def call_rpc(req_id: int, method: str, params: dict[str, object]) -> dict[str, object]:
+            c_in.write(
+                (json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n").encode(
+                    "utf-8"
+                )
+            )
+            c_in.flush()
+            while True:
+                msg = cast("dict[str, object]", json.loads(c_out.readline().decode("utf-8")))
+                if "method" not in msg:
+                    return msg
+
+        executed_scripts: list[str] = []
+
+        def fake_exec(_sess: str, script: str, **_kwargs: object) -> tuple[int, str]:
+            executed_scripts.append(script)
+            if "COMFY_PRESENT" in script:
+                return 0, "COMFY_MISSING\n"
+            if "SETUP_COMPLETE" in script:
+                return 0, "[OK] ComfyUI @ e99239b\nSETUP_COMPLETE\n"
+            if "COMFYUI_READY" in script:
+                return 0, "COMFYUI_READY on 127.0.0.1:8188 (pid=101)\n"
+            if "SHARE_SYNC_OK" in script:
+                return 0, "SHARE_SYNC_OK dest=/content/drive/MyDrive/ComfyUI_Cloud/models/loras nvme_linked=1\n"
+            if "_workbench_probe_main" in script:
+                probe = {
+                    "venvReady": True,
+                    "sdScriptsReady": True,
+                    "baseModelReady": True,
+                    "gpuName": "NVIDIA L4",
+                    "vramFreeMib": 21800,
+                    "vramTotalMib": 23034,
+                    "trainRunning": False,
+                    "trainPid": None,
+                    "remoteCheckpoints": ["hero-000001.safetensors"],
+                }
+                return 0, json.dumps(probe) + "\n"
+            if "ALL_ASSETS_READY" in script:
+                return 0, "[SAVED] waiIllustriousSDXL_v170.safetensors (SHA256 OK)\nALL_ASSETS_READY\n"
+            if "TRAIN_ENV_OK" in script:
+                return 0, "TRAIN_ENV_MISSING\n"
+            if "LORA_SETUP_OK" in script:
+                return 0, "LORA_SETUP_OK\n"
+            if "_wb_remote.run_train" in script:
+                return 0, json.dumps(
+                    {"trainPid": 7331, "projectName": "hero", "logPath": "/content/lora_work/hero/train.log"}
+                ) + "\n"
+            if "tailLog" in script:
+                sync_res = {
+                    "projectName": "hero",
+                    "trainRunning": False,
+                    "trainPid": 7331,
+                    "exitCode": 0,
+                    "remoteCheckpoints": ["hero-000001.safetensors", "hero.safetensors"],
+                    "tailLog": "epoch 4/4 loss=0.082",
+                }
+                return 0, json.dumps(sync_res) + "\n"
+            return 0, "OK\n"
+
+        try:
+            with mock.patch.object(runner, "exec_script", side_effect=fake_exec):
+                stage_resp = call_rpc(
+                    10,
+                    "colab.stage_models",
+                    {
+                        "session": "comfy-l4",
+                        "profile": "wai",
+                        "includeDriveLoras": True,
+                        "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
+                        "models": [
+                            {
+                                "id": "wai",
+                                "dest": "models/checkpoints",
+                                "saveAs": "waiIllustriousSDXL_v170.safetensors",
+                                "url": "https://huggingface.co/example/wai.safetensors",
+                                "sha256": "f116b0c78ff441467b0cdc8f1936e1ed18ea31e9997c7b132b1b8db533f0bd04",
+                                "bytes": 6938040682,
+                            }
+                        ],
+                        "queryTimeout": 20.0,
+                        "stream": False,
+                    },
+                )
+                stage_res = cast("dict[str, object]", stage_resp["result"])
+                self.assertEqual(stage_res["exitCode"], 0)
+                self.assertEqual(stage_res["stageProfile"], "wai")
+                setup_cfg = _extract_injected_cfg(executed_scripts[1])
+                self.assertEqual(setup_cfg["stage_profile"], "wai")
+                self.assertTrue(setup_cfg["stage_drive_loras"])
+                self.assertIn("def stage_models(", str(setup_cfg["stager_script"]))
+                stage_models_list = cast("list[dict[str, object]]", setup_cfg["stage_models"])
+                self.assertEqual(stage_models_list[0]["rel"], "checkpoints/waiIllustriousSDXL_v170.safetensors")
+
+                share_resp = call_rpc(
+                    11,
+                    "colab.sync_share_url",
+                    {
+                        "session": "comfy-l4",
+                        "shareUrl": "https://drive.google.com/file/d/1AbCdEfGhIjK/view?usp=sharing",
+                        "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
+                        "queryTimeout": 20.0,
+                        "stream": False,
+                    },
+                )
+                self.assertEqual(cast("dict[str, object]", share_resp["result"])["exitCode"], 0)
+                share_cfg = _extract_injected_cfg(executed_scripts[-1])
+                self.assertEqual(
+                    share_cfg["share_url"], "https://drive.google.com/file/d/1AbCdEfGhIjK/view?usp=sharing"
+                )
+
+                ready_resp = call_rpc(
+                    12,
+                    "colab.lora.readiness",
+                    {
+                        "session": "comfy-l4",
+                        "projectName": "hero",
+                        "baseModel": "waiIllustriousSDXL_v170.safetensors",
+                        "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
+                        "loraRoot": "/content/drive/MyDrive/ComfyUI_Cloud/LoRA_Projects",
+                        "queryTimeout": 20.0,
+                    },
+                )
+                ready_res = cast("dict[str, object]", ready_resp["result"])
+                self.assertTrue(ready_res["venvReady"])
+                self.assertEqual(ready_res["gpuName"], "NVIDIA L4")
+                self.assertEqual(ready_res["remoteCheckpoints"], ["hero-000001.safetensors"])
+
+                fetch_resp = call_rpc(
+                    13,
+                    "colab.lora.fetch_models",
+                    {
+                        "session": "comfy-l4",
+                        "projectName": "hero",
+                        "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
+                        "models": ["waiIllustriousSDXL_v170.safetensors"],
+                        "queryTimeout": 20.0,
+                        "stream": False,
+                    },
+                )
+                self.assertEqual(cast("dict[str, object]", fetch_resp["result"])["exitCode"], 0)
+                fetch_cfg = _extract_injected_cfg(executed_scripts[-1])
+                hf_list = cast("list[dict[str, object]]", fetch_cfg["hf_models"])
+                self.assertEqual(hf_list[0]["save_as"], "waiIllustriousSDXL_v170.safetensors")
+
+                start_resp = call_rpc(
+                    14,
+                    "colab.lora.train_start",
+                    {
+                        "session": "comfy-l4",
+                        "projectName": "hero",
+                        "baseModel": "waiIllustriousSDXL_v170.safetensors",
+                        "archivePath": "/content/lora_work/hero_bundle.tar.gz",
+                        "partPaths": ["/content/_ds_hero.part0000"],
+                        "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
+                        "loraRoot": "/content/drive/MyDrive/ComfyUI_Cloud/LoRA_Projects",
+                        "resume": False,
+                        "minFreeVramMib": 14000,
+                        "queryTimeout": 20.0,
+                        "stream": False,
+                    },
+                )
+                start_res = cast("dict[str, object]", start_resp["result"])
+                self.assertEqual(start_res["exitCode"], 0)
+                self.assertEqual(start_res["trainPid"], 7331)
+                launch_cfg = _extract_injected_cfg(executed_scripts[-1])
+                self.assertEqual(launch_cfg["part_paths"], ["/content/_ds_hero.part0000"])
+                self.assertIn("def ensure_vram_handoff(", str(launch_cfg["runtime_probe_src"]))
+                self.assertIn("sdxl_train_network.py", str(launch_cfg["run_train_src"]))
+
+                sync_resp = call_rpc(
+                    15,
+                    "colab.lora.train_sync",
+                    {
+                        "session": "comfy-l4",
+                        "projectName": "hero",
+                        "loraRoot": "/content/drive/MyDrive/ComfyUI_Cloud/LoRA_Projects",
+                        "tailLines": 50,
+                        "queryTimeout": 20.0,
+                    },
+                )
+                sync_res = cast("dict[str, object]", sync_resp["result"])
+                self.assertEqual(sync_res["exitCode"], 0)
+                self.assertEqual(sync_res["remoteCheckpoints"], ["hero-000001.safetensors", "hero.safetensors"])
         finally:
             c_in.close()
             thread.join(timeout=5.0)
@@ -406,6 +619,35 @@ class ColabWorkerTests(unittest.TestCase):
             self.assertEqual(cmd[idx + 1], str(model_file))
             self.assertTrue((work_root / "dataset" / "1_subject" / "0001_img.png").is_file())
             self.assertTrue((work_root / "output" / "train_config.toml").is_file())
+
+    def test_colab_cmd_prefix_and_unbuffered_env(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_capture(
+            cmd: list[str],
+            *,
+            env: dict[str, str],
+            timeout: float | None,
+            cancel_event: threading.Event | None = None,
+            on_output: object = None,
+            on_heartbeat: object = None,
+        ) -> subprocess.CompletedProcess[str]:
+            del timeout, cancel_event, on_output, on_heartbeat
+            captured["cmd"] = cmd
+            captured["env"] = env
+            return subprocess.CompletedProcess(cmd, 0, "[colab] Session READY.", "")
+
+        with (
+            mock.patch.object(runner, "find_colab_exe", return_value="C:/portable/runtime/python/Scripts/colab.cmd"),
+            mock.patch.object(runner.importlib.util, "find_spec", return_value=object()),
+            mock.patch.object(runner, "run_captured_process", side_effect=fake_capture),
+        ):
+            runner.create_session("gpu-1", assign_timeout=180.0, gpu="T4")
+        cmd = cast("list[str]", captured["cmd"])
+        env = cast("dict[str, str]", captured["env"])
+        self.assertEqual(cmd[:3], [sys.executable, "-u", "-c"])
+        self.assertEqual(cmd[-5:], ["new", "-s", "gpu-1", "--gpu", "T4"])
+        self.assertEqual(env.get("PYTHONUNBUFFERED"), "1")
 
 
 if __name__ == "__main__":

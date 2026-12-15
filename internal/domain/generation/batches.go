@@ -1,6 +1,12 @@
 package generation
 
 import (
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/config"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/store"
+	"comfy-workbench/internal/work"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,13 +16,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/config"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/store"
-	"comfy-workbench/internal/work"
 )
 
 type batchJobPayload struct {
@@ -60,7 +59,9 @@ func (s *Service) SubmitBatch(ctx context.Context, access auth.Access, req contr
 		prefs = s.cfg.Prefs()
 	}
 	requireApproval := !access.IsOwner() && len(planned) > prefs.Generation.BatchProtectedThreshold
-	batchID, now, initialState := mintID("bat"), formatTS(time.Now().UTC()), "queued"
+	batchID := mintID("bat")
+	now := formatTS(time.Now().UTC())
+	initialState := "queued"
 	if requireApproval {
 		initialState = "awaitingApproval"
 	}
@@ -101,7 +102,8 @@ func (s *Service) SubmitBatch(ctx context.Context, access auth.Access, req contr
 }
 
 func (s *Service) planBatchItems(ctx context.Context, kind string, req contract.BatchSubmitRequest) ([]plannedBatchItem, string, string, error) {
-	seeds, controlCombos := expandSeedList(req.Seeds, req.Count), expandControlSweeps(req.ControlSweeps)
+	seeds := expandSeedList(req.Seeds, req.Count)
+	controlCombos := expandControlSweeps(req.ControlSweeps)
 	var items []plannedBatchItem
 	appendCombos := func(wfName, colID, sceneID string, col *contract.PromptCollection, sc *contract.PromptScene, preset *contract.PromptBasePreset, titleFn func(int) string) {
 		for _, combo := range controlCombos {
@@ -120,7 +122,8 @@ func (s *Service) planBatchItems(ctx context.Context, kind string, req contract.
 		var col contract.PromptCollection
 		var preset *contract.PromptBasePreset
 		if req.Collection != nil {
-			col, preset = *req.Collection, req.Preset
+			col = *req.Collection
+			preset = req.Preset
 		} else {
 			if strings.TrimSpace(req.CollectionID) == "" {
 				return nil, "", "", diag.NewFault(contract.ErrValidation, "collectionId is required for collection batch", nil)
@@ -134,7 +137,9 @@ func (s *Service) planBatchItems(ctx context.Context, kind string, req contract.
 		for i := range col.Scenes {
 			sc := col.Scenes[i]
 			if len(req.SceneIDs) == 0 || slices.Contains(req.SceneIDs, sc.ID) {
-				scCopy, colCopy, itemTitle := sc, col, fmt.Sprintf("%s / %s", col.Title, sc.Title)
+				scCopy := sc
+				colCopy := col
+				itemTitle := fmt.Sprintf("%s / %s", col.Title, sc.Title)
 				appendCombos(wfName, col.ID, sc.ID, &colCopy, &scCopy, preset, func(int) string { return itemTitle })
 			}
 		}
@@ -326,7 +331,8 @@ func (s *Service) GetBatch(ctx context.Context, batchID string) (contract.BatchV
 		if err != nil {
 			return err
 		}
-		out.CreatedAt, out.UpdatedAt = parseTS(createdStr), parseTS(updatedStr)
+		out.CreatedAt = parseTS(createdStr)
+		out.UpdatedAt = parseTS(updatedStr)
 		rows, err := q.QueryContext(ctx, `SELECT id, position, scene_id, title, workflow_name, seed, status, error_code, attempts FROM batch_items WHERE batch_id = ? ORDER BY position ASC`, cleanID)
 		if err != nil {
 			return err
@@ -367,7 +373,9 @@ func (s *Service) ListBatches(ctx context.Context, limit int) ([]contract.BatchV
 }
 
 func (s *Service) updateBatchState(batchID, state string) error {
-	bg, now, res := context.Background(), formatTS(time.Now().UTC()), contract.ResourceRef{Kind: contract.ResRun, ID: batchID}
+	bg := context.Background()
+	now := formatTS(time.Now().UTC())
+	res := contract.ResourceRef{Kind: contract.ResRun, ID: batchID}
 	return s.work.Change(bg, func(c *work.Change) error {
 		_, err := c.Tx().ExecContext(bg, `UPDATE batches SET state = ?, updated_at = ? WHERE id = ?`, state, now, batchID)
 		if err == nil {
@@ -406,7 +414,8 @@ func expandSeedList(explicit []int64, count int) []*int64 {
 	if count <= 1 {
 		return []*int64{nil}
 	}
-	base, out := time.Now().UTC().UnixMilli(), make([]*int64, count)
+	base := time.Now().UTC().UnixMilli()
+	out := make([]*int64, count)
 	for i := 0; i < count; i++ {
 		v := base + int64(i)
 		out[i] = &v
@@ -466,11 +475,13 @@ func (s *Service) setActiveBatch(id string, h activeBatchHandle) {
 	s.activeBatches[id] = h
 	s.mu.Unlock()
 }
+
 func (s *Service) clearActiveBatch(id string) {
 	s.mu.Lock()
 	delete(s.activeBatches, id)
 	s.mu.Unlock()
 }
+
 func (s *Service) getActiveBatch(id string) (activeBatchHandle, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

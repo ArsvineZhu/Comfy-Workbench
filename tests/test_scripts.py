@@ -4,13 +4,14 @@ import contextlib
 import http.server
 import io
 import json
+import sys
 import tempfile
 import threading
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from scripts import gen_architecture_map, launch, smoke_desktop_cdp
+from scripts import gen_architecture_map, launch, smoke_desktop_cdp, verify_repo
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -112,6 +113,52 @@ class ScriptsBehavioralTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_verify_repo_forbids_source_length_waivers_and_checks_gofumpt_diffs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            cfg = repo / "length.toml"
+            cfg.write_text(
+                "\n".join(
+                    [
+                        "version = 1",
+                        "exclude = []",
+                        "[limits.default]",
+                        "warn = 5",
+                        "block = 8",
+                        "[limits.extensions.toml]",
+                        "warn = 10",
+                        "block = 20",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (repo / "registry.toml").write_text(
+                '# repo-kit: allow length reason="declarative registry"\n'
+                + "\n".join(f"k{i} = {i}" for i in range(25)),
+                encoding="utf-8",
+            )
+            (repo / "god_file.ts").write_text(
+                "// " + 'repo-kit: allow length reason="lazy waiver"\nexport const x = 1;\n',
+                encoding="utf-8",
+            )
+            results = verify_repo.check_length(root=repo, config_path=cfg)
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].exit_code, 1)
+            self.assertIn(
+                "Source code file must decompose mixed responsibilities instead of using allow-length waiver",
+                results[0].output,
+            )
+            self.assertNotIn("registry.toml", results[0].output)
+
+            fake_fmt = repo / "fake_golangci.py"
+            fake_fmt.write_text(
+                "import sys\nif '--dirty' in sys.argv: print('diff -u a.go b.go')\n",
+                encoding="utf-8",
+            )
+            clean_res = verify_repo.run_gofumpt_check(sys.executable, cwd=repo)
+            self.assertNotEqual(clean_res.exit_code, 0)
 
 
 if __name__ == "__main__":

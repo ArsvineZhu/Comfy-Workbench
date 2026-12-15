@@ -145,7 +145,8 @@ class ColorProfilesAndLoraPureTests(unittest.TestCase):
         def _load_lora(_conv: object, _km: object) -> dict[object, object]:
             return loaded
 
-        node, model = PromptIDELoraBlockWeight(), _DummyPatchTarget("unet")
+        node = PromptIDELoraBlockWeight()
+        model = _DummyPatchTarget("unet")
         clip = _DummyPatchTarget("clip")
         folder_paths_mod = types.SimpleNamespace(get_full_path_or_raise=_get_path)
         comfy_utils_mod = types.SimpleNamespace(load_torch_file=_load_torch_file)

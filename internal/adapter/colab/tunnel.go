@@ -10,12 +10,13 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"fmt"
-	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 type KeyPair struct {
@@ -94,7 +95,8 @@ func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 	if err != nil {
 		return nil, diag.Wrap(err, contract.ErrValidation, "invalid openssh private key", nil)
 	}
-	remoteAddr, sshUser := strings.TrimSpace(cfg.RemoteAddr), strings.TrimSpace(cfg.SSHUser)
+	remoteAddr := strings.TrimSpace(cfg.RemoteAddr)
+	sshUser := strings.TrimSpace(cfg.SSHUser)
 	if sshUser == "" {
 		sshUser = "root"
 	}
@@ -174,8 +176,10 @@ func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 	return t, nil
 }
 
-func (t *Tunnel) LocalPort() int  { return t.localPort }
+func (t *Tunnel) LocalPort() int { return t.localPort }
+
 func (t *Tunnel) BaseURL() string { return fmt.Sprintf("http://127.0.0.1:%d", t.localPort) }
+
 func (t *Tunnel) Recoveries() int { return t.recoveries }
 
 func (t *Tunnel) acceptLoop(ctx context.Context) {

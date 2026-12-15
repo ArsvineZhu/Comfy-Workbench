@@ -103,6 +103,40 @@ class BuildAndVerifyPortableTests(unittest.TestCase):
             self.assertIn("Initial entry JS asset exceeds 650 KiB budget", budget_errs[0])
             self.assertIn("dist/assets/index-entry1.js", budget_errs[0])
 
+    def test_verify_portable_dir_enforces_css_layer_order_before_stylesheets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            stage_dir = build_windows_portable.build_portable_package(
+                out_dir,
+                root=ROOT,
+                build_stamp="20261214.0100+csslayer",
+                stage_only=True,
+                prebuilt_binaries={
+                    "workbench.exe": b"MZ-workbench-cli-binary",
+                    "comfy-workbench.exe": b"MZ-comfy-workbench-wails-binary",
+                },
+            )
+            index_html = stage_dir / "dist" / "index.html"
+            index_html.write_text(
+                '<!doctype html><link rel="stylesheet" href="/assets/ui-css.css">'
+                '<link rel="stylesheet" href="/assets/index-css.css">\n',
+                encoding="utf-8",
+            )
+            build_windows_portable.write_build_manifest(stage_dir, "20261214.0100+csslayer")
+            errors = verify_artifact.verify_portable_dir(stage_dir)
+            self.assertIn(
+                "dist/index.html must declare CSS cascade layer order before stylesheet links",
+                errors,
+            )
+            index_html.write_text(
+                "<!doctype html><style>@layer properties,theme,base,components,utilities;</style>"
+                '<link rel="stylesheet" href="/assets/ui-css.css">'
+                '<link rel="stylesheet" href="/assets/index-css.css">\n',
+                encoding="utf-8",
+            )
+            build_windows_portable.write_build_manifest(stage_dir, "20261214.0100+csslayer")
+            self.assertEqual(verify_artifact.verify_portable_dir(stage_dir), [])
+
 
 if __name__ == "__main__":
     _ = unittest.main()

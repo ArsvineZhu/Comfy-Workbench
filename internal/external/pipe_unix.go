@@ -8,7 +8,6 @@ import (
 	"comfy-workbench/internal/diag"
 	"context"
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"os"
@@ -16,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type unixPipeListener struct {
@@ -32,12 +33,14 @@ func (l *unixPipeListener) Close() error {
 	})
 	return err
 }
+
 func ensurePrivateDataDir(dataDir string) error {
 	if err := cmp.Or(os.MkdirAll(dataDir, 0o700), os.Chmod(dataDir, 0o700)); err != nil {
 		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot secure data directory", nil)
 	}
 	return nil
 }
+
 func ListenPipe(dataDir string) (net.Listener, string, error) {
 	if err := ensurePrivateDataDir(dataDir); err != nil {
 		return nil, "", err
@@ -63,6 +66,7 @@ func ListenPipe(dataDir string) (net.Listener, string, error) {
 	}
 	return &unixPipeListener{Listener: ln, path: sockPath}, sockPath, nil
 }
+
 func DialPipe(ctx context.Context, dataDir string) (net.Conn, error) {
 	var d net.Dialer
 	return d.DialContext(ctx, "unix", filepath.Join(dataDir, ".workbench.sock"))
@@ -81,6 +85,7 @@ func (l *fileLock) Close() error {
 	})
 	return err
 }
+
 func LockDataDir(dataDir string) (io.Closer, error) {
 	if err := ensurePrivateDataDir(dataDir); err != nil {
 		return nil, err

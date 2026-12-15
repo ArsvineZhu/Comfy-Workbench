@@ -26,12 +26,16 @@ type Requirement struct {
 	level contract.PermissionLevel
 }
 
-func Public() Requirement    { return Requirement{kind: reqPublic} }
-func Metadata() Requirement  { return Requirement{kind: reqMetadata} }
+func Public() Requirement { return Requirement{kind: reqPublic} }
+
+func Metadata() Requirement { return Requirement{kind: reqMetadata} }
+
 func OwnerOnly() Requirement { return Requirement{kind: reqOwnerOnly} }
+
 func Area(area contract.PermissionArea, level contract.PermissionLevel) Requirement {
 	return Requirement{kind: reqArea, area: area, level: level}
 }
+
 func (r Requirement) Describe() string {
 	switch r.kind {
 	case reqPublic:
@@ -62,23 +66,31 @@ type Access struct {
 }
 
 func (a Access) Images() contract.ImageLevel { return a.images }
-func (a Access) WriteMode() WriteMode        { return a.writeMode }
-func (a Access) IsOwner() bool               { return a.isOwner }
-func (a Access) CallerID() string            { return a.callerID }
+
+func (a Access) WriteMode() WriteMode { return a.writeMode }
+
+func (a Access) IsOwner() bool { return a.isOwner }
+
+func (a Access) CallerID() string { return a.callerID }
 
 type opCtxKey struct{}
+
 type skipAuditCtxKey struct{}
+
 type skipAllowAuditCtxKey struct{}
 
 func WithOp(ctx context.Context, op string) context.Context {
 	return context.WithValue(ctx, opCtxKey{}, op)
 }
+
 func WithSkipAudit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, skipAuditCtxKey{}, true)
 }
+
 func WithSkipAllowAudit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, skipAllowAuditCtxKey{}, true)
 }
+
 func OpFromContext(ctx context.Context) string {
 	if ctx != nil {
 		if op, ok := ctx.Value(opCtxKey{}).(string); ok {
@@ -87,6 +99,7 @@ func OpFromContext(ctx context.Context) string {
 	}
 	return ""
 }
+
 func shouldSkipAudit(ctx context.Context) bool {
 	if ctx == nil {
 		return false
@@ -94,14 +107,19 @@ func shouldSkipAudit(ctx context.Context) bool {
 	v, _ := ctx.Value(skipAuditCtxKey{}).(bool)
 	return v
 }
+
 func unauthErr(msg, hint string) error {
 	return diag.WithSuggestion(diag.NewFault(contract.ErrUnauthorized, msg, nil), "", hint, false)
 }
+
 func grantErr(msg, missing, hint string, params map[string]any) error {
 	return diag.WithSuggestion(diag.NewFault(contract.ErrGrantRequired, msg, params), missing, hint, false)
 }
+
 func (s *Service) Authorize(ctx context.Context, caller Caller, req Requirement, res *contract.ResourceRef, via string) (Access, error) {
-	via, op, skipAudit := cmp.Or(via, "cli"), cmp.Or(OpFromContext(ctx), req.Describe()), shouldSkipAudit(ctx)
+	via = cmp.Or(via, "cli")
+	op := cmp.Or(OpFromContext(ctx), req.Describe())
+	skipAudit := shouldSkipAudit(ctx)
 	switch caller.Kind() {
 	case "owner":
 		return Access{isOwner: true, callerID: "owner", images: contract.ImgAllImages, writeMode: WriteDirect}, nil
@@ -167,14 +185,17 @@ func (s *Service) Authorize(ctx context.Context, caller Caller, req Requirement,
 	}
 	return Access{}, diag.NewFault(contract.ErrUnauthorized, "unrecognized caller", nil)
 }
+
 func (s *Service) recordTokenAudit(ctx context.Context, tokenID, via, op string, res *contract.ResourceRef, dec contract.AuditDecision, touchLastUsed bool) error {
 	if s.work == nil {
 		return nil
 	}
-	now, traceID := formatTS(time.Now().UTC()), diag.TraceFrom(ctx).ID
+	now := formatTS(time.Now().UTC())
+	traceID := diag.TraceFrom(ctx).ID
 	var rk, rid any
 	if res != nil {
-		rk, rid = string(res.Kind), res.ID
+		rk = string(res.Kind)
+		rid = res.ID
 	}
 	return s.work.Change(ctx, func(c *work.Change) error {
 		if touchLastUsed {

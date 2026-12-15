@@ -1,12 +1,43 @@
 import type {
-  CollectionShared, CollectionSummary, ModelSlot, PromptBasePreset, PromptCollection, PromptScene,
-  SceneFolder, SceneOverride, SceneTagGroups, SceneWorkflowState, StoredCollection, TagSection, TagToken, WardrobeMode,
+  CollectionShared,
+  CollectionSummary,
+  ControlField,
+  ModelSlot,
+  PromptBasePreset,
+  PromptCollection,
+  PromptScene,
+  SceneFolder,
+  SceneOverride,
+  SceneTagGroups,
+  SceneWorkflowState,
+  StoredCollection,
+  TagSection,
+  TagToken,
+  WardrobeMode,
 } from "@comfy-workbench/protocol";
+import type { StudioInboundDraft } from "../../../infra/navigation";
 
 export type SharedLayerKey = keyof CollectionShared;
 export type SceneTokenListId = "wardrobe" | "negative" | `section:${string}`;
 
-const OPEN_TO_CLOSE: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}", "<": ">" };
+function matchWorkflowControl(
+  controls: readonly ControlField[],
+  bindingOrInput: string,
+): ControlField | undefined {
+  return (
+    controls.find((c) => c.bindingKey === bindingOrInput) ??
+    controls.find((c) => c.key === bindingOrInput) ??
+    controls.find((c) => c.group === "sampling" && c.inputName === bindingOrInput) ??
+    controls.find((c) => c.inputName === bindingOrInput)
+  );
+}
+
+const OPEN_TO_CLOSE: Readonly<Record<string, string>> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  "<": ">",
+};
 const CLOSE_DELIMITERS = new Set<string>([")", "]", "}", ">"]);
 const WEIGHT_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 
@@ -162,7 +193,7 @@ function createDefaultSceneSections(labels?: readonly string[]): TagSection[] {
   const titles =
     labels && labels.length > 0
       ? labels
-      : ["Composition & Framing", "Action & Pose", "Expression", "Environment & Lighting"];
+      : ["Framing & Composition", "Action & Pose", "Expression", "Environment & Lighting"];
   return titles.map((title) => createTagSection(title));
 }
 
@@ -229,7 +260,9 @@ export function createBasePreset(options?: {
     id: mintStudioId("prs"),
     title: options?.title?.trim() || "New Base Preset",
     styleTokens: tokensFromCommaList(options?.styleRaw ?? "masterpiece, best quality"),
-    negativeTokens: tokensFromCommaList(options?.negativeRaw ?? "lowres, bad anatomy, bad hands, worst quality"),
+    negativeTokens: tokensFromCommaList(
+      options?.negativeRaw ?? "lowres, bad anatomy, bad hands, worst quality",
+    ),
   };
   return options?.styleLora && options.styleLora.name.trim()
     ? { ...preset, styleLora: options.styleLora }
@@ -277,7 +310,10 @@ function writeSceneTokenList(
   }
   if (listId === "negative") return { ...scene, negative: [...tokens] };
   const secId = listId.slice("section:".length);
-  return { ...scene, sections: scene.sections.map((s) => (s.id === secId ? { ...s, tokens: [...tokens] } : s)) };
+  return {
+    ...scene,
+    sections: scene.sections.map((s) => (s.id === secId ? { ...s, tokens: [...tokens] } : s)),
+  };
 }
 
 export function moveTokenAcrossSceneLists(
@@ -366,7 +402,9 @@ export function duplicateCollectionWithFreshIds(
   let nextActiveSceneId: string | undefined;
   const scenes: PromptScene[] = source.scenes.map((sc) => {
     const cloned = cloneSceneWithFreshIds(sc, sc.title);
-    const remappedSuppressed = sc.override.suppressedTokenIds.map((id) => sharedTokenIdMap.get(id) ?? id);
+    const remappedSuppressed = sc.override.suppressedTokenIds.map(
+      (id) => sharedTokenIdMap.get(id) ?? id,
+    );
     const mappedFolder = sc.folderId ? folderIdMap.get(sc.folderId) : undefined;
     if (sc.id === source.activeSceneId) nextActiveSceneId = cloned.id;
     const baseScene: PromptScene = {
@@ -400,6 +438,205 @@ export function duplicateCollectionWithFreshIds(
   };
 }
 
+export interface SwapCharacterOptions {
+  readonly title: string;
+  readonly characterLora: string;
+  readonly characterStrength: number;
+  readonly triggersRaw: string;
+  readonly characterRaw: string;
+  readonly wardrobeMode: "keep" | "replace";
+  readonly wardrobeRaw?: string;
+}
+
+export function buildSwappedCharacterCollection(
+  source: PromptCollection,
+  controls: readonly ControlField[],
+  opts: SwapCharacterOptions,
+): PromptCollection {
+  const duplicated = duplicateCollectionWithFreshIds(source, opts.title.trim() || source.title);
+  const removedOldSharedIds = new Set<string>();
+  for (const t of source.shared.triggers) removedOldSharedIds.add(t.id);
+  for (const t of source.shared.character) removedOldSharedIds.add(t.id);
+  if (opts.wardrobeMode === "replace") {
+    for (const t of source.shared.wardrobe) removedOldSharedIds.add(t.id);
+  }
+
+  const charLoraCtrl = matchWorkflowControl(controls, "characterLora");
+  const charStrCtrl = matchWorkflowControl(controls, "characterStrength");
+  const cleanLora = opts.characterLora.trim();
+  const hasLora = Boolean(cleanLora && cleanLora !== "None");
+  const strength = Number.isFinite(opts.characterStrength) ? opts.characterStrength : 1.0;
+
+  const nextDefaultOverrides: Record<string, unknown> = {
+    ...(duplicated.workflowDefault.overrides ?? {}),
+  };
+  const loraTargetKey = charLoraCtrl?.key ?? "characterLora";
+  const strTargetKey = charStrCtrl?.key ?? "characterStrength";
+  if (hasLora) {
+    nextDefaultOverrides[loraTargetKey] = cleanLora;
+    nextDefaultOverrides[strTargetKey] = strength;
+  } else {
+    delete nextDefaultOverrides[loraTargetKey];
+    delete nextDefaultOverrides["characterLora"];
+    delete nextDefaultOverrides[strTargetKey];
+    delete nextDefaultOverrides["characterStrength"];
+  }
+
+  const stripSceneKeys = new Set<string>(
+    ["characterLora", "characterStrength", charLoraCtrl?.key, charStrCtrl?.key].filter(
+      (k): k is string => Boolean(k),
+    ),
+  );
+
+  let nextModelBinding = { ...duplicated.modelBinding };
+  if (hasLora) {
+    nextModelBinding = {
+      ...nextModelBinding,
+      characterLora: { name: cleanLora, strength },
+    };
+  } else {
+    const { characterLora: _removed, ...rest } = nextModelBinding;
+    nextModelBinding = rest;
+  }
+
+  const nextShared: CollectionShared = {
+    ...duplicated.shared,
+    triggers: tokensFromCommaList(opts.triggersRaw),
+    character: tokensFromCommaList(opts.characterRaw),
+    wardrobe:
+      opts.wardrobeMode === "replace"
+        ? tokensFromCommaList(opts.wardrobeRaw ?? "")
+        : duplicated.shared.wardrobe,
+  };
+
+  const nextScenes = duplicated.scenes.map((sc) => {
+    const nextOv = { ...(sc.workflow.overrides ?? {}) };
+    for (const k of stripSceneKeys) delete nextOv[k];
+    return {
+      ...sc,
+      override: {
+        ...sc.override,
+        suppressedTokenIds: sc.override.suppressedTokenIds.filter(
+          (id) => !removedOldSharedIds.has(id),
+        ),
+      },
+      workflow: {
+        ...sc.workflow,
+        overrides: nextOv,
+      },
+    };
+  });
+
+  return {
+    ...duplicated,
+    modelBinding: nextModelBinding,
+    shared: nextShared,
+    workflowDefault: {
+      ...duplicated.workflowDefault,
+      overrides: nextDefaultOverrides,
+    },
+    scenes: nextScenes,
+  };
+}
+
+export interface InboundSceneLabels {
+  readonly restoredPrefix: string;
+  readonly restoredFallbackTitle: string;
+  readonly restoredSectionTitle: string;
+  readonly importedSceneTitle: string;
+  readonly importedSectionTitle: string;
+}
+
+export function buildSceneFromInboundDraft(
+  collection: PromptCollection,
+  preset: PromptBasePreset | null,
+  controls: readonly ControlField[],
+  draft: Omit<StudioInboundDraft, "id">,
+  labels: InboundSceneLabels,
+): PromptScene {
+  const isRunRestore =
+    draft.source === "history" ||
+    Boolean(draft.overrides && Object.keys(draft.overrides).length > 0) ||
+    draft.seedUsed !== undefined;
+
+  const byKey = new Map<string, ControlField>();
+  const byBinding = new Map<string, ControlField>();
+  for (const ctrl of controls) {
+    byKey.set(ctrl.key, ctrl);
+    if (ctrl.bindingKey) byBinding.set(ctrl.bindingKey, ctrl);
+  }
+
+  const overrides: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(draft.overrides ?? {})) {
+    if (v === undefined || v === null) continue;
+    const mapped = !byKey.has(k) ? byBinding.get(k) : undefined;
+    const targetKey = mapped ? mapped.key : k;
+    if (!(targetKey in overrides)) overrides[targetKey] = v;
+  }
+  if (typeof draft.seedUsed === "number" && Number.isFinite(draft.seedUsed)) {
+    const seedCtrl = matchWorkflowControl(controls, "seed");
+    overrides[seedCtrl ? seedCtrl.key : "seed"] = Math.trunc(draft.seedUsed);
+  }
+
+  const inputAssets: Record<string, string> = {};
+  const firstImageCtrl = controls.find((c) => c.kind === "image");
+  for (const [k, sha] of Object.entries(draft.inputAssets ?? {})) {
+    if (typeof sha === "string" && sha.trim()) {
+      const mapped = !byKey.has(k)
+        ? (byBinding.get(k) ?? (k === "reference" ? firstImageCtrl : undefined))
+        : undefined;
+      const targetKey = mapped ? mapped.key : k;
+      inputAssets[targetKey] = sha.trim();
+    }
+  }
+
+  if (!isRunRestore) {
+    return {
+      id: mintStudioId("scn"),
+      title: draft.title.trim() || labels.importedSceneTitle,
+      sections: [
+        createTagSection(labels.importedSectionTitle, tokensFromCommaList(draft.positive)),
+      ],
+      override: createEmptySceneOverride("inherit"),
+      negative: tokensFromCommaList(draft.negative),
+      workflow: { overrides, inputAssets },
+    };
+  }
+
+  const suppressedIds = new Set<string>();
+  const collectIds = (list: readonly TagToken[]) => {
+    for (const tok of list) suppressedIds.add(tok.id);
+  };
+  if (preset) {
+    collectIds(preset.styleTokens);
+    collectIds(preset.negativeTokens);
+  }
+  collectIds(collection.shared.triggers);
+  collectIds(collection.shared.style);
+  collectIds(collection.shared.character);
+  collectIds(collection.shared.wardrobe);
+  collectIds(collection.shared.negative);
+
+  const rawTitle = draft.title.trim() || labels.restoredFallbackTitle;
+  const compact = rawTitle.length > 36 ? `${rawTitle.slice(0, 36)}…` : rawTitle;
+  const title = compact.startsWith(labels.restoredPrefix)
+    ? compact
+    : `${labels.restoredPrefix}${compact}`;
+
+  return {
+    id: mintStudioId("scn"),
+    title,
+    sections: [createTagSection(labels.restoredSectionTitle, tokensFromCommaList(draft.positive))],
+    override: {
+      wardrobeMode: "replace",
+      wardrobeTokens: [],
+      suppressedTokenIds: [...suppressedIds],
+    },
+    negative: tokensFromCommaList(draft.negative),
+    workflow: { overrides, inputAssets },
+  };
+}
+
 export function reorderSceneWithinCollection(
   collection: PromptCollection,
   sceneId: string,
@@ -407,7 +644,9 @@ export function reorderSceneWithinCollection(
 ): PromptCollection {
   const current = collection.scenes.find((s) => s.id === sceneId);
   if (!current) return collection;
-  const sameFolder = collection.scenes.filter((s) => (s.folderId ?? "") === (current.folderId ?? ""));
+  const sameFolder = collection.scenes.filter(
+    (s) => (s.folderId ?? "") === (current.folderId ?? ""),
+  );
   const posInFolder = sameFolder.findIndex((s) => s.id === sceneId);
   const swapTarget = sameFolder[posInFolder + direction];
   if (!swapTarget) return collection;
@@ -446,7 +685,9 @@ export function insertPositiveTagsIntoScene(
   const clean = rawTags.map((t) => t.trim()).filter(Boolean);
   if (clean.length === 0) return sc;
   if (sectionTitle) {
-    const idx = sc.sections.findIndex((sec) => sec.title.toLowerCase() === sectionTitle.toLowerCase());
+    const idx = sc.sections.findIndex(
+      (sec) => sec.title.toLowerCase() === sectionTitle.toLowerCase(),
+    );
     if (idx >= 0) {
       return {
         ...sc,
@@ -455,22 +696,35 @@ export function insertPositiveTagsIntoScene(
         ),
       };
     }
-    return { ...sc, sections: [...sc.sections, createTagSection(sectionTitle, appendUniqueTagTokens([], clean))] };
+    return {
+      ...sc,
+      sections: [...sc.sections, createTagSection(sectionTitle, appendUniqueTagTokens([], clean))],
+    };
   }
   const first = sc.sections[0];
   if (!first) {
-    return { ...sc, sections: [createTagSection(fallbackTitle, appendUniqueTagTokens([], clean))] };
+    return {
+      ...sc,
+      sections: [createTagSection(fallbackTitle, appendUniqueTagTokens([], clean))],
+    };
   }
   return {
     ...sc,
-    sections: [{ ...first, tokens: appendUniqueTagTokens(first.tokens, clean) }, ...sc.sections.slice(1)],
+    sections: [
+      { ...first, tokens: appendUniqueTagTokens(first.tokens, clean) },
+      ...sc.sections.slice(1),
+    ],
   };
 }
 
 export function applySceneTagGroupsToCollection(
   col: PromptCollection,
   groups: SceneTagGroups,
-  isZh: boolean,
+  sectionTitles: {
+    readonly composition: string;
+    readonly pose: string;
+    readonly lighting: string;
+  },
 ): PromptCollection {
   const norm = (items: readonly string[]) => items.map((t) => t.replace(/_/g, " ")).filter(Boolean);
   const nextShared = {
@@ -481,9 +735,9 @@ export function applySceneTagGroupsToCollection(
   };
   const activeId = col.activeSceneId ?? col.scenes[0]?.id;
   const buckets = [
-    { title: isZh ? "景别构图" : "Framing & Composition", list: groups.composition },
-    { title: isZh ? "动作姿势" : "Action & Pose", list: groups.pose },
-    { title: isZh ? "场景与光线" : "Environment & Lighting", list: [...groups.environment, ...groups.lighting] },
+    { title: sectionTitles.composition, list: groups.composition },
+    { title: sectionTitles.pose, list: groups.pose },
+    { title: sectionTitles.lighting, list: [...groups.environment, ...groups.lighting] },
   ];
   const wardrobeClean = norm(groups.wardrobe);
   const negClean = norm(groups.negative);
@@ -499,7 +753,10 @@ export function applySceneTagGroupsToCollection(
         wardrobeClean.length > 0
           ? {
               ...updated.override,
-              wardrobeMode: updated.override.wardrobeMode === "inherit" ? "patch" : updated.override.wardrobeMode,
+              wardrobeMode:
+                updated.override.wardrobeMode === "inherit"
+                  ? "patch"
+                  : updated.override.wardrobeMode,
               wardrobeTokens: appendUniqueTagTokens(updated.override.wardrobeTokens, wardrobeClean),
             }
           : updated.override,

@@ -15,7 +15,7 @@
 | `cmd/desktop` | `entrypoint` | 4 |
 | `cmd/workbench` | `entrypoint` | 1 |
 | `internal/adapter/colab` | `adapter` | 4 |
-| `internal/adapter/comfyui` | `adapter` | 1 |
+| `internal/adapter/comfyui` | `adapter` | 3 |
 | `internal/adapter/llm` | `adapter` | 1 |
 | `internal/adapter/visionworker` | `adapter` | 2 |
 | `internal/auth` | `kernel` | 6 |
@@ -24,14 +24,14 @@
 | `internal/config` | `kernel` | 3 |
 | `internal/contract` | `kernel` | 12 |
 | `internal/diag` | `kernel` | 6 |
-| `internal/domain/assets` | `domain` | 1 |
+| `internal/domain/assets` | `domain` | 7 |
 | `internal/domain/compute` | `domain` | 5 |
-| `internal/domain/dictionary` | `domain` | 1 |
-| `internal/domain/generation` | `domain` | 3 |
-| `internal/domain/models` | `domain` | 1 |
-| `internal/domain/training` | `domain` | 8 |
+| `internal/domain/dictionary` | `domain` | 7 |
+| `internal/domain/generation` | `domain` | 4 |
+| `internal/domain/models` | `domain` | 5 |
+| `internal/domain/training` | `domain` | 11 |
 | `internal/domain/vision` | `domain` | 7 |
-| `internal/domain/workflows` | `domain` | 5 |
+| `internal/domain/workflows` | `domain` | 7 |
 | `internal/external` | `kernel` | 9 |
 | `internal/host` | `kernel` | 7 |
 | `internal/store` | `kernel` | 4 |
@@ -103,11 +103,11 @@
 | Domain | Files | Public Exports |
 | --- | ---: | --- |
 | `agent` | 5 | `AgentAccessPopover, AgentAccessPopoverProps, AgentMintTokenDialog, AgentMintTokenDialogProps, AgentProposalsDrawer, AgentProposalsDrawerProps, ShareWithAgentDialog, ShareWithAgentDialogProps` |
-| `compute` | 8 | `ComputeWorkspaceView` |
+| `compute` | 9 | `ComputeWorkspaceView` |
 | `lora` | 9 | `LoraWorkspaceView` |
 | `runs` | 8 | `RunsWorkspaceView` |
-| `settings` | 2 | `SettingsDialog, SettingsDialogProps` |
-| `studio` | 28 | `StudioWorkspaceView` |
+| `settings` | 3 | `SettingsDialog, SettingsDialogProps` |
+| `studio` | 31 | `StudioWorkspaceView` |
 | `vision` | 8 | `VisionWorkspaceView` |
 
 ## Stateless Python Workers & RPC Schemas

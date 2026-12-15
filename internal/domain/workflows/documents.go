@@ -2,6 +2,10 @@ package workflows
 
 import (
 	"bytes"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/store"
+	"comfy-workbench/internal/work"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -12,11 +16,6 @@ import (
 	"io"
 	"strings"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/store"
-	"comfy-workbench/internal/work"
 )
 
 const idRandBytes = 0x08
@@ -177,8 +176,11 @@ func (s *Service) SaveCollection(ctx context.Context, col contract.PromptCollect
 }
 
 func (s *Service) upsertDocRow(ctx context.Context, table, label, id, resID, expectedRev string, insFn, updFn func(*sql.Tx, string, string) error) (string, time.Time, time.Time, error) {
-	now, nextRev := time.Now().UTC(), mintRevision()
-	nowStr, createdAt, res := formatTS(now), now, contract.ResourceRef{Kind: contract.ResCollection, ID: resID}
+	now := time.Now().UTC()
+	nextRev := mintRevision()
+	nowStr := formatTS(now)
+	createdAt := now
+	res := contract.ResourceRef{Kind: contract.ResCollection, ID: resID}
 	err := s.work.Change(ctx, func(c *work.Change) error {
 		var curRev, createdStr string
 		qErr := c.Tx().QueryRowContext(ctx, `SELECT revision, created_at FROM `+table+` WHERE id = ?`, id).Scan(&curRev, &createdStr)
@@ -241,7 +243,8 @@ func (s *Service) ExportCollections(ctx context.Context, collectionIDs []string)
 			collectionIDs = append(collectionIDs, sum.ID)
 		}
 	}
-	collections, presetIDs := make([]contract.PromptCollection, 0, len(collectionIDs)), make(map[string]bool)
+	collections := make([]contract.PromptCollection, 0, len(collectionIDs))
+	presetIDs := make(map[string]bool)
 	for _, id := range collectionIDs {
 		stored, err := s.GetCollection(ctx, id)
 		if err != nil {

@@ -19,10 +19,23 @@ export interface TestTransportMock {
 }
 
 const VALID_CODES = new Set<string>([
-  "UNAUTHORIZED", "FORBIDDEN", "GRANT_REQUIRED", "NOT_FOUND", "CONFLICT",
-  "VALIDATION_ERROR", "TIMEOUT", "CANCELLED", "UPSTREAM_ERROR", "WORKER_UNAVAILABLE",
-  "MODEL_NOT_READY", "GPU_UNAVAILABLE", "DATA_DIR_LOCKED", "DATA_DIR_UNUSABLE",
-  "DATA_SCHEMA_MISMATCH", "HOST_BOOT", "INTERNAL_ERROR",
+  "UNAUTHORIZED",
+  "FORBIDDEN",
+  "GRANT_REQUIRED",
+  "NOT_FOUND",
+  "CONFLICT",
+  "VALIDATION_ERROR",
+  "TIMEOUT",
+  "CANCELLED",
+  "UPSTREAM_ERROR",
+  "WORKER_UNAVAILABLE",
+  "MODEL_NOT_READY",
+  "GPU_UNAVAILABLE",
+  "DATA_DIR_LOCKED",
+  "DATA_DIR_UNUSABLE",
+  "DATA_SCHEMA_MISMATCH",
+  "HOST_BOOT",
+  "INTERNAL_ERROR",
 ]);
 
 let activeTestTransport: TestTransportMock | undefined;
@@ -66,7 +79,8 @@ function coerceAPIError(candidate: unknown): APIError | null {
     params: isRecord(candidate.params) ? candidate.params : undefined,
     retryable: typeof candidate.retryable === "boolean" ? candidate.retryable : false,
     traceId: typeof candidate.traceId === "string" ? candidate.traceId : "",
-    missingPermission: typeof candidate.missingPermission === "string" ? candidate.missingPermission : undefined,
+    missingPermission:
+      typeof candidate.missingPermission === "string" ? candidate.missingPermission : undefined,
     suggestion: typeof candidate.suggestion === "string" ? candidate.suggestion : undefined,
   };
 }
@@ -81,7 +95,12 @@ function normalizeError(err: unknown): WorkbenchError {
     if (typeof err.message === "string") {
       const parsed = coerceAPIError(err.message);
       if (parsed) return new WorkbenchError(parsed);
-      return new WorkbenchError({ code: "INTERNAL_ERROR", message: err.message, retryable: false, traceId: "" });
+      return new WorkbenchError({
+        code: "INTERNAL_ERROR",
+        message: err.message,
+        retryable: false,
+        traceId: "",
+      });
     }
   }
   return new WorkbenchError({
@@ -114,8 +133,13 @@ export async function getBootStatus(): Promise<{ status: HostStatus; bootError?:
     const wbErr = normalizeError(err);
     return {
       status: {
-        kind: "failed", build: "desktop", runningJobs: 0, openProposals: 0,
-        pendingApprovals: 0, pendingLogins: 0, error: wbErr.api,
+        kind: "failed",
+        build: "desktop",
+        runningJobs: 0,
+        openProposals: 0,
+        pendingApprovals: 0,
+        pendingLogins: 0,
+        error: wbErr.api,
       },
       bootError: wbErr.api,
     };
@@ -128,9 +152,15 @@ export async function callOp<N extends OperationName>(
 ): Promise<OperationOutput<N>> {
   try {
     if (activeTestTransport?.callOp) {
-      return parseBridgePayload<OperationOutput<N>>(await activeTestTransport.callOp(name, input ?? {}));
+      return parseBridgePayload<OperationOutput<N>>(
+        await activeTestTransport.callOp(name, input ?? {}),
+      );
     }
-    const raw = (await Call.ByName("main.DesktopBridge.Dispatch", name, JSON.stringify(input ?? {}))) as unknown;
+    const raw = (await Call.ByName(
+      "main.DesktopBridge.Dispatch",
+      name,
+      JSON.stringify(input ?? {}),
+    )) as unknown;
     return parseBridgePayload<OperationOutput<N>>(raw);
   } catch (err) {
     throw normalizeError(err);
@@ -143,7 +173,8 @@ export function subscribeEvents(listener: (ev: TaggedEvent) => void): () => void
   if (!activeTestTransport) {
     try {
       offWails = Events.On("workbench:event", (wailsEv: unknown) => {
-        const unwrapped = isRecord(wailsEv) && "data" in wailsEv && "name" in wailsEv ? wailsEv.data : wailsEv;
+        const unwrapped =
+          isRecord(wailsEv) && "data" in wailsEv && "name" in wailsEv ? wailsEv.data : wailsEv;
         const parsed = parseBridgePayload<TaggedEvent>(unwrapped);
         if (isRecord(parsed) && "event" in parsed) listener(parsed);
       });
@@ -157,17 +188,44 @@ export function subscribeEvents(listener: (ev: TaggedEvent) => void): () => void
   };
 }
 
-export function mediaUrl(variant: MediaVariant | "original", id: string, cacheKey?: string | number): string {
+function appendMediaCacheKey(base: string, cacheKey?: string | number): string {
+  if (cacheKey === undefined || cacheKey === "") {
+    return base;
+  }
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}v=${encodeURIComponent(String(cacheKey))}`;
+}
+
+export function mediaUrl(
+  variant: MediaVariant | "original" | "preview",
+  id: string,
+  cacheKey?: string | number,
+): string {
+  if (id.startsWith("/_wb/media/preview/")) {
+    return appendMediaCacheKey(id, cacheKey);
+  }
+  if (id.startsWith("preview:")) {
+    const token = id.slice("preview:".length);
+    return appendMediaCacheKey(`/_wb/media/preview/${encodeURIComponent(token)}`, cacheKey);
+  }
+  if (variant === "preview") {
+    return appendMediaCacheKey(`/_wb/media/preview/${encodeURIComponent(id)}`, cacheKey);
+  }
   const v = variant === "original" ? "blob" : variant;
-  const base = `/_wb/media/${v}/${encodeURIComponent(id)}`;
-  return cacheKey === undefined || cacheKey === "" ? base : `${base}?v=${encodeURIComponent(String(cacheKey))}`;
+  return appendMediaCacheKey(`/_wb/media/${v}/${encodeURIComponent(id)}`, cacheKey);
 }
 
 export async function pickFiles(opts: Partial<FileDialogOpts> = {}): Promise<readonly string[]> {
-  const normalized: FileDialogOpts = { title: opts.title ?? "", multiple: opts.multiple ?? false, filters: opts.filters };
+  const normalized: FileDialogOpts = {
+    title: opts.title ?? "",
+    multiple: opts.multiple ?? false,
+    filters: opts.filters,
+  };
   try {
     if (activeTestTransport?.pickFiles) return await activeTestTransport.pickFiles(normalized);
-    const parsed = parseBridgePayload<readonly string[] | null>(await Call.ByName("main.DesktopBridge.PickFiles", normalized));
+    const parsed = parseBridgePayload<readonly string[] | null>(
+      await Call.ByName("main.DesktopBridge.PickFiles", normalized),
+    );
     return Array.isArray(parsed) ? parsed : [];
   } catch (err) {
     throw normalizeError(err);
@@ -177,7 +235,9 @@ export async function pickFiles(opts: Partial<FileDialogOpts> = {}): Promise<rea
 export async function pickDirectory(title = ""): Promise<string> {
   try {
     if (activeTestTransport?.pickDirectory) return await activeTestTransport.pickDirectory(title);
-    const parsed = parseBridgePayload<string | null>(await Call.ByName("main.DesktopBridge.PickDirectory", title));
+    const parsed = parseBridgePayload<string | null>(
+      await Call.ByName("main.DesktopBridge.PickDirectory", title),
+    );
     return typeof parsed === "string" ? parsed : "";
   } catch (err) {
     throw normalizeError(err);

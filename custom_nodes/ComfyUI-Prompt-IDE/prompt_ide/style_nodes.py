@@ -17,19 +17,21 @@ def sanitize_style_reference_rgb(
         lum = (wr * linear[..., 0] + wg * linear[..., 1] + wb * linear[..., 2]).clamp(0.0, 1.0)
         return c.linear_to_srgb(lum.unsqueeze(-1).expand_as(linear)).to(dtype=rgb_hwc.dtype)
     lab = c.linear_rgb_to_lab(linear)
-    luma, ch_a, ch_b = lab[..., 0], lab[..., 1], lab[..., 2]
-    chroma, hue = torch.hypot(ch_a, ch_b), torch.remainder(torch.rad2deg(torch.atan2(ch_b, ch_a)), 360.0)
+    luma = lab[..., 0]
+    ch_a = lab[..., 1]
+    ch_b = lab[..., 2]
+    chroma = torch.hypot(ch_a, ch_b)
+    hue = torch.remainder(torch.rad2deg(torch.atan2(ch_b, ch_a)), 360.0)
     wk = (
         c.smoothstep((hue - 8.0) / 10.0)
         * (1.0 - c.smoothstep((hue - 68.0) / 14.0))
         * c.smoothstep((luma - 42.0) / 16.0)
     )
-    supp, cap = max(0.0, min(1.0, float(accent_suppress))), max(0.0, min(1.0, float(dark_chroma_cap)))
-    w_raw, wh, c_cap = (
-        chroma * (cap + (1.0 - cap) * c.smoothstep((luma - 46.0) / 16.0)),
-        max(1e-3, 8.0 + (1.0 - supp) * 24.0),
-        max(1e-3, 7.0 + (1.0 - supp) * 24.0),
-    )
+    supp = max(0.0, min(1.0, float(accent_suppress)))
+    cap = max(0.0, min(1.0, float(dark_chroma_cap)))
+    w_raw = chroma * (cap + (1.0 - cap) * c.smoothstep((luma - 46.0) / 16.0))
+    wh = max(1e-3, 8.0 + (1.0 - supp) * 24.0)
+    c_cap = max(1e-3, 7.0 + (1.0 - supp) * 24.0)
     warm_c = torch.where(w_raw <= 18.0, w_raw, 18.0 + wh * torch.tanh((w_raw - 18.0) / wh))
     out_c = wk * warm_c + (1.0 - wk) * (c_cap * torch.tanh(chroma / c_cap))
     scale = torch.where(chroma > 1e-4, out_c / chroma.clamp(min=1e-4), torch.ones_like(chroma))
@@ -58,7 +60,10 @@ class PromptIDEStyleRefSanitize:
             }
         }
 
-    RETURN_TYPES, RETURN_NAMES, FUNCTION, CATEGORY = ("IMAGE",), ("IMAGE",), "sanitize", "Prompt IDE"
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("IMAGE",)
+    FUNCTION = "sanitize"
+    CATEGORY = "Prompt IDE"
 
     def sanitize(
         self,

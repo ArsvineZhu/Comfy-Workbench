@@ -104,7 +104,8 @@ class WorkflowModesTests(unittest.TestCase):
             upscale_enabled=False,
             face_enabled=False,
         )
-        saved, result = deepcopy(self.graph), normalize_production_prompt(self.graph)
+        saved = deepcopy(self.graph)
+        result = normalize_production_prompt(self.graph)
         self.assertEqual(self.graph, saved)
         for unused in ("m", "scene", "encode", "cn", "pose", "drawn", "ipa", "wash", "upscale", "face"):
             self.assertNotIn(unused, result)

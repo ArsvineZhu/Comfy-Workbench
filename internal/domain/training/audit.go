@@ -24,7 +24,8 @@ const (
 
 func ComputeDHash(img image.Image) uint64 {
 	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
+	w := b.Dx()
+	h := b.Dy()
 	if w <= 0 || h <= 0 {
 		return 0
 	}
@@ -36,7 +37,8 @@ func ComputeDHash(img image.Image) uint64 {
 			x0 := b.Min.X + (col*w)/dhashCols
 			x1 := max(x0+1, b.Min.X+((col+1)*w)/dhashCols)
 			var sum, cnt uint64
-			stepY, stepX := max(1, (y1-y0)>>2), max(1, (x1-x0)>>2)
+			stepY := max(1, (y1-y0)>>2)
+			stepX := max(1, (x1-x0)>>2)
 			for y := y0; y < y1; y += stepY {
 				for x := x0; x < x1; x += stepX {
 					r16, g16, b16, _ := img.At(x, y).RGBA()
@@ -59,6 +61,7 @@ func ComputeDHash(img image.Image) uint64 {
 	}
 	return hash
 }
+
 func HammingDistance64(a, b uint64) int { return bits.OnesCount64(a ^ b) }
 
 func AssignSDXLBucket(width, height, targetArea, minSide, maxSide, step int) (int, int) {
@@ -76,7 +79,9 @@ func AssignSDXLBucket(width, height, targetArea, minSide, maxSide, step int) (in
 		targetArea = 1 << 20
 	}
 	targetAspect := float64(width) / float64(height)
-	bestW, bestH, bestDiff := minSide, minSide, math.MaxFloat64
+	bestW := minSide
+	bestH := minSide
+	bestDiff := math.MaxFloat64
 	for bw := minSide; bw <= maxSide; bw += step {
 		rawH := int(math.Floor(float64(targetArea)/float64(bw)/float64(step))) * step
 		bh := min(maxSide, max(minSide, rawH))
@@ -84,11 +89,14 @@ func AssignSDXLBucket(width, height, targetArea, minSide, maxSide, step int) (in
 			continue
 		}
 		if diff := math.Abs(math.Log((float64(bw) / float64(bh)) / targetAspect)); diff < bestDiff {
-			bestDiff, bestW, bestH = diff, bw, bh
+			bestDiff = diff
+			bestW = bw
+			bestH = bh
 		}
 	}
 	return bestW, bestH
 }
+
 func decodeTrainingImage(path string) (image.Image, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -119,10 +127,13 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 	if err != nil {
 		return contract.DatasetAuditReport{}, err
 	}
-	auditPrefs, bucketPrefs := s.cfg.Prefs().Lora.Audit, s.cfg.Prefs().Lora.Bucket
+	auditPrefs := s.cfg.Prefs().Lora.Audit
+	auditTuning := s.cfg.Tuning().Lora.Audit
+	bucketPrefs := s.cfg.Tuning().Lora.Bucket
 	blacklist := s.buildBlacklistSet(detail.Config)
 	report := contract.DatasetAuditReport{ProjectName: detail.Summary.Name, BucketCounts: map[string]int{}, Findings: []contract.AuditFinding{}}
-	tagFreq, folderCounts := map[string]int{}, map[string]int{}
+	tagFreq := map[string]int{}
+	folderCounts := map[string]int{}
 	var hashes []hashedSample
 	triggerNorm := normalizeTagToken(detail.Summary.TriggerWord)
 	for _, item := range detail.Items {
@@ -149,7 +160,8 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 			report.Findings = append(report.Findings, auditFinding("IMAGE_CORRUPT", contract.SeverityError, item.SHA256, nil))
 			continue
 		}
-		w, h := img.Bounds().Dx(), img.Bounds().Dy()
+		w := img.Bounds().Dx()
+		h := img.Bounds().Dy()
 		if shortSide := min(w, h); shortSide < auditPrefs.MinShortSideWarn {
 			report.Findings = append(report.Findings, auditFinding("LOW_RESOLUTION", contract.SeverityError, item.SHA256, map[string]any{"width": w, "height": h, "minShortSide": auditPrefs.MinShortSideWarn}))
 		} else if shortSide < auditPrefs.RecommendedShortSide {
@@ -159,15 +171,16 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 		report.BucketCounts[fmt.Sprintf("%dx%d", bw, bh)]++
 		dh := ComputeDHash(img)
 		for _, prev := range hashes {
-			if dist := HammingDistance64(prev.hash, dh); dist <= auditPrefs.DhashMaxDistance {
+			if dist := HammingDistance64(prev.hash, dh); dist <= auditTuning.DhashMaxDistance {
 				report.Findings = append(report.Findings, auditFinding("NEAR_DUPLICATE", contract.SeverityWarning, item.SHA256,
-					map[string]any{"otherSha256": prev.sha, "distance": dist, "maxDistance": auditPrefs.DhashMaxDistance}))
+					map[string]any{"otherSha256": prev.sha, "distance": dist, "maxDistance": auditTuning.DhashMaxDistance}))
 				break
 			}
 		}
 		hashes = append(hashes, hashedSample{sha: item.SHA256, hash: dh})
 		var blacklistedHits []string
-		hasTrigger, cleanedCount := triggerNorm == "", 0
+		hasTrigger := triggerNorm == ""
+		cleanedCount := 0
 		for _, tok := range itemCaptionTokens(item) {
 			norm := normalizeTagToken(tok)
 			if norm == "" {
@@ -214,19 +227,23 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 		}
 		return strings.Compare(a.Tag, b.Tag)
 	})
-	if auditPrefs.TopTagLimit > 0 && len(topTags) > auditPrefs.TopTagLimit {
-		topTags = topTags[:auditPrefs.TopTagLimit]
+	if auditTuning.TopTagLimit > 0 && len(topTags) > auditTuning.TopTagLimit {
+		topTags = topTags[:auditTuning.TopTagLimit]
 	}
 	report.TopTags = topTags
 	return report, nil
 }
+
 func (s *Service) Calibrate(ctx context.Context, access auth.Access, projectName string) (contract.ColorCalibrationReport, error) {
 	detail, err := s.GetProject(ctx, access, projectName)
 	if err != nil {
 		return contract.ColorCalibrationReport{}, err
 	}
 	calPrefs := s.cfg.Prefs().Lora.Calibration
-	nightSet, sunsetSet, lightingSet := s.loadWordSet(calPrefs.NightTagsFile), s.loadWordSet(calPrefs.SunsetTagsFile), s.loadWordSet("data/training/lighting_tags.txt")
+	calTuning := s.cfg.Tuning().Lora.Calibration
+	nightSet := s.loadWordSet(calTuning.NightTagsFile)
+	sunsetSet := s.loadWordSet(calTuning.SunsetTagsFile)
+	lightingSet := s.loadWordSet("data/training/lighting_tags.txt")
 	regimes := map[string]int{"daylight": 0, "sunset": 0, "night": 0, "studio": 0}
 	var sumL, sumA, sumB float64
 	var analyzed int
@@ -243,13 +260,18 @@ func (s *Service) Calibrate(ctx context.Context, access auth.Access, projectName
 			continue
 		}
 		stats := ComputeImageLab(img)
-		sumL, sumA, sumB, analyzed = sumL+stats.L, sumA+stats.A, sumB+stats.B, analyzed+1
+		sumL += stats.L
+		sumA += stats.A
+		sumB += stats.B
+		analyzed++
 		regimes[ClassifyLightingRegime(stats, itemCaptionTokens(item), nightSet, sunsetSet, lightingSet)]++
 	}
 	report := contract.ColorCalibrationReport{ProjectName: detail.Summary.Name, RegimeCounts: regimes, Override: detail.CalibrationOverride, Findings: []contract.AuditFinding{}}
 	if analyzed > 0 {
 		inv := 1.0 / float64(analyzed)
-		report.MeanL, report.MeanA, report.MeanB = sumL*inv, sumA*inv, sumB*inv
+		report.MeanL = sumL * inv
+		report.MeanA = sumA * inv
+		report.MeanB = sumB * inv
 		if math.Abs(report.MeanL-calPrefs.TargetLMean) > calPrefs.LTolerance {
 			report.Findings = append(report.Findings, auditFinding("LUMINANCE_DRIFT", contract.SeverityWarning, "",
 				map[string]any{"meanL": report.MeanL, "targetL": calPrefs.TargetLMean, "toleranceL": calPrefs.LTolerance}))
@@ -261,6 +283,7 @@ func (s *Service) Calibrate(ctx context.Context, access auth.Access, projectName
 	}
 	return report, nil
 }
+
 func itemCaptionTokens(item contract.LoraProjectItemView) []string {
 	if strings.TrimSpace(item.CaptionOverride) == "" {
 		return item.EffectiveTags

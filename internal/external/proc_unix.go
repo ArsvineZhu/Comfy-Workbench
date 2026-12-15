@@ -31,7 +31,8 @@ func StartProc(ctx context.Context, spec ProcSpec) (*Proc, error) {
 		return nil, diag.NewFault(contract.ErrValidation, "process path is empty", nil)
 	}
 	cmd := exec.Command(spec.Path, spec.Args...)
-	cmd.Dir, cmd.SysProcAttr = spec.Dir, &syscall.SysProcAttr{Setpgid: true}
+	cmd.Dir = spec.Dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if len(spec.Env) > 0 {
 		cmd.Env = append(os.Environ(), spec.Env...)
 	}
@@ -70,6 +71,7 @@ func StartProc(ctx context.Context, spec ProcSpec) (*Proc, error) {
 	}
 	return p, nil
 }
+
 func (p *Proc) terminateGroup(grace time.Duration) {
 	p.killMu.Lock()
 	defer p.killMu.Unlock()
@@ -84,10 +86,17 @@ func (p *Proc) terminateGroup(grace time.Duration) {
 	}
 	_ = syscall.Kill(-p.pid, syscall.SIGKILL)
 }
-func (p *Proc) PID() int              { return p.pid }
+
+func (p *Proc) PID() int { return p.pid }
+
 func (p *Proc) Stdin() io.WriteCloser { return p.stdin }
+
 func (p *Proc) Stdout() io.ReadCloser { return p.stdout }
-func (p *Proc) Stderr() string        { return diag.RedactString(p.stderr.String()) }
+
+func (p *Proc) Stderr() string { return diag.RedactString(p.stderr.String()) }
+
 func (p *Proc) Done() <-chan struct{} { return p.done }
-func (p *Proc) Kill()                 { p.terminateGroup(0) }
-func (p *Proc) Wait() error           { <-p.Done(); return p.waitErr }
+
+func (p *Proc) Kill() { p.terminateGroup(0) }
+
+func (p *Proc) Wait() error { <-p.Done(); return p.waitErr }

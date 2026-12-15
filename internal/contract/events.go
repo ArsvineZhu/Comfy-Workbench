@@ -25,7 +25,8 @@ type EventLagged struct {
 }
 
 func (EventLagged) EventKind() string { return "lagged" }
-func (EventLagged) isDomainEvent()    {}
+
+func (EventLagged) isDomainEvent() {}
 
 type EventConfigChanged struct {
 	Key            string       `json:"key"`
@@ -34,21 +35,24 @@ type EventConfigChanged struct {
 }
 
 func (EventConfigChanged) EventKind() string { return "configChanged" }
-func (EventConfigChanged) isDomainEvent()    {}
+
+func (EventConfigChanged) isDomainEvent() {}
 
 type EventJobUpdated struct {
 	Job JobView `json:"job"`
 }
 
 func (EventJobUpdated) EventKind() string { return "jobUpdated" }
-func (EventJobUpdated) isDomainEvent()    {}
+
+func (EventJobUpdated) isDomainEvent() {}
 
 type EventJobOutput struct {
 	Output JobOutputLine `json:"output"`
 }
 
 func (EventJobOutput) EventKind() string { return "jobOutput" }
-func (EventJobOutput) isDomainEvent()    {}
+
+func (EventJobOutput) isDomainEvent() {}
 
 type EventJobPrompt struct {
 	JobID  JobID             `json:"jobId"`
@@ -56,21 +60,24 @@ type EventJobPrompt struct {
 }
 
 func (EventJobPrompt) EventKind() string { return "jobPrompt" }
-func (EventJobPrompt) isDomainEvent()    {}
+
+func (EventJobPrompt) isDomainEvent() {}
 
 type EventLoginRequested struct {
 	Request PendingLoginRequest `json:"request"`
 }
 
 func (EventLoginRequested) EventKind() string { return "loginRequested" }
-func (EventLoginRequested) isDomainEvent()    {}
+
+func (EventLoginRequested) isDomainEvent() {}
 
 type EventProposalUpdated struct {
 	Proposal ProposalView `json:"proposal"`
 }
 
 func (EventProposalUpdated) EventKind() string { return "proposalUpdated" }
-func (EventProposalUpdated) isDomainEvent()    {}
+
+func (EventProposalUpdated) isDomainEvent() {}
 
 type EventResourceChanged struct {
 	Resource ResourceRef `json:"resource"`
@@ -78,14 +85,16 @@ type EventResourceChanged struct {
 }
 
 func (EventResourceChanged) EventKind() string { return "resourceChanged" }
-func (EventResourceChanged) isDomainEvent()    {}
+
+func (EventResourceChanged) isDomainEvent() {}
 
 type EventResourceDeleted struct {
 	Resource ResourceRef `json:"resource"`
 }
 
 func (EventResourceDeleted) EventKind() string { return "resourceDeleted" }
-func (EventResourceDeleted) isDomainEvent()    {}
+
+func (EventResourceDeleted) isDomainEvent() {}
 
 type EventComputeUpdated struct {
 	ActiveTarget string `json:"activeTarget"`
@@ -93,7 +102,8 @@ type EventComputeUpdated struct {
 }
 
 func (EventComputeUpdated) EventKind() string { return "computeUpdated" }
-func (EventComputeUpdated) isDomainEvent()    {}
+
+func (EventComputeUpdated) isDomainEvent() {}
 
 func init() {
 	RegisterUnion[DomainEvent]("DomainEvent", "kind", map[string]DomainEvent{

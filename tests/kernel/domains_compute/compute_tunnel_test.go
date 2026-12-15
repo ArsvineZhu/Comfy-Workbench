@@ -1,6 +1,8 @@
 package domains_compute_test
 
 import (
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -19,9 +21,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
 )
 
 type directTCPIPReq struct {

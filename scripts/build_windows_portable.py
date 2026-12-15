@@ -42,7 +42,8 @@ def _as_str_list(value: object) -> list[str]:
 def resolve_build_stamp(root: Path = ROOT, explicit: str | None = None) -> str:
     if explicit and explicit.strip():
         return explicit.strip()
-    now_stamp, sha7 = dt.datetime.now(dt.UTC).strftime("%Y%m%d.%H%M"), "unknown"
+    now_stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%d.%H%M")
+    sha7 = "unknown"
     if git_bin := shutil.which("git"):
         proc = subprocess.run(
             [git_bin, "-C", str(root), "rev-parse", "--short=7", "HEAD"], capture_output=True, text=True, check=False
@@ -65,10 +66,12 @@ def _copy_file(src: Path, dst: Path) -> None:
 def select_bundled_node_files(root: Path, manifest: Mapping[str, object]) -> dict[str, list[tuple[Path, Path]]]:
     selected: dict[str, list[tuple[Path, Path]]] = {}
     for node_name, raw_spec in _as_table(_as_table(manifest.get("sync")).get("bundled_nodes")).items():
-        spec, node_root = _as_table(raw_spec), root / "custom_nodes" / node_name
+        spec = _as_table(raw_spec)
+        node_root = root / "custom_nodes" / node_name
         if not node_root.is_dir():
             raise FileNotFoundError(f"Bundled node directory missing: {node_root}")
-        excludes, seen = _as_str_list(spec.get("exclude_globs")), dict[str, tuple[Path, Path]]()
+        excludes = _as_str_list(spec.get("exclude_globs"))
+        seen = dict[str, tuple[Path, Path]]()
         for rel_file in _as_str_list(spec.get("files")):
             rp = Path(rel_file)
             if (node_root / rp).is_file() and not any(fnmatch.fnmatchcase(rp.as_posix(), p) for p in excludes):

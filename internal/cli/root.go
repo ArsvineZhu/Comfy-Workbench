@@ -7,15 +7,17 @@ import (
 	"comfy-workbench/internal/host"
 	"context"
 	"fmt"
-	"github.com/spf13/cobra"
-	"golang.org/x/term"
 	"io"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 type RunOptions struct{ IsTTY *bool }
+
 type cliEnv struct {
 	stdin                                   io.Reader
 	stdout, stderr                          io.Writer
@@ -27,6 +29,7 @@ type cliEnv struct {
 func (e *cliEnv) resolveDataDir() (string, error) {
 	return external.ResolveDataDir(e.dataDirFlag, e.localConfigFlag)
 }
+
 func (e *cliEnv) connect(ctx context.Context) (*PipeClient, error) {
 	dataDir, err := e.resolveDataDir()
 	if err != nil {
@@ -34,6 +37,7 @@ func (e *cliEnv) connect(ctx context.Context) (*PipeClient, error) {
 	}
 	return Connect(ctx, dataDir, e.tokenFlag, e.ephemeralSecrets, 10*time.Second)
 }
+
 func normalizeJSONFlagArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -48,6 +52,7 @@ func normalizeJSONFlagArgs(args []string) []string {
 	}
 	return out
 }
+
 func detectTTY(w io.Writer, override *bool) bool {
 	if override != nil {
 		return *override
@@ -55,6 +60,7 @@ func detectTTY(w io.Writer, override *bool) bool {
 	f, ok := w.(*os.File)
 	return ok && term.IsTerminal(int(f.Fd()))
 }
+
 func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, opts ...RunOptions) int {
 	var ro RunOptions
 	if len(opts) > 0 {

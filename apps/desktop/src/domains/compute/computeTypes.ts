@@ -1,26 +1,9 @@
-import type {
-  ComputeInstanceView,
-  JobStatus,
-  JobView,
-  StageTier,
-} from "@comfy-workbench/protocol";
-import { isWorkbenchError } from "../../infra/ipc";
+import type { ComputeInstanceView, JobStatus, JobView, StageTier } from "@comfy-workbench/protocol";
+import type { Translate } from "../../infra/i18n";
 
-export type ComputeSectionTab = "overview" | "models" | "colab";
+export type ComputeSectionTab = "overview" | "colab" | "models";
 
-export interface ComputeToast {
-  readonly id: number;
-  readonly message: string;
-  readonly tone: "default" | "error";
-  readonly traceId?: string;
-}
-
-export const COLAB_GPU_OPTIONS: readonly string[] = [
-  "L4",
-  "A100",
-  "T4",
-  "V100",
-];
+export const COLAB_GPU_OPTIONS: readonly string[] = ["L4", "A100", "T4", "V100"];
 
 export const STAGE_TIER_ORDER: readonly StageTier[] = [
   "required",
@@ -41,54 +24,15 @@ export const FRIENDLY_MODEL_TITLES: Readonly<Record<string, string>> = {
   face_yolov8m: "Face YOLOv8m",
 };
 
-export function tx(locale: string, zh: string, en: string): string {
-  return locale.toLowerCase().startsWith("zh") ? zh : en;
-}
-
-export function formatComputeError(err: unknown): { message: string; traceId?: string } {
-  if (isWorkbenchError(err)) {
-    const base = err.api.message?.trim() || err.api.code;
-    const hint = err.api.suggestion ? ` (${err.api.suggestion})` : "";
-    return { message: `${base}${hint}`, traceId: err.api.traceId };
-  }
-  if (err instanceof Error) {
-    return { message: err.message };
-  }
-  return { message: String(err) };
-}
-
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return "0 B";
-  }
-  const gib = 1024 * 1024 * 1024;
-  const mib = 1024 * 1024;
-  const kib = 1024;
-  if (bytes >= gib) {
-    return `${(bytes / gib).toFixed(2)} GiB`;
-  }
-  if (bytes >= mib) {
-    return `${(bytes / mib).toFixed(1)} MiB`;
-  }
-  if (bytes >= kib) {
-    return `${Math.round(bytes / kib)} KiB`;
-  }
-  return `${Math.round(bytes)} B`;
-}
-
 export function formatVramRatio(usedMib?: number, totalMib?: number): string {
-  if (!totalMib || totalMib <= 0) {
-    return "";
-  }
+  if (!totalMib || totalMib <= 0) return "";
   const used = Math.max(0, usedMib ?? 0);
   const pct = Math.min(100, Math.round((used / totalMib) * 100));
   return `${(used / 1024).toFixed(1)} / ${(totalMib / 1024).toFixed(1)} GiB (${pct}%)`;
 }
 
 export function vramPercent(usedMib?: number, totalMib?: number): number {
-  if (!totalMib || totalMib <= 0) {
-    return 0;
-  }
+  if (!totalMib || totalMib <= 0) return 0;
   return Math.min(100, Math.max(0, Math.round(((usedMib ?? 0) / totalMib) * 100)));
 }
 
@@ -105,16 +49,16 @@ export function isRiskProtectedApprovalJob(job: JobView | null): boolean {
   return job !== null && job.status === "awaitingApproval";
 }
 
-export function formatTierLabel(tier: StageTier, locale: string): string {
+export function formatTierLabel(tier: StageTier, t: Translate): string {
   switch (tier) {
     case "required":
-      return tx(locale, "核心必需", "Required Core");
+      return t("compute.stageProfile.requiredBadge");
     case "styleLora":
-      return tx(locale, "画风 LoRA", "Style LoRA");
+      return t("compute.stageProfile.groupStyleLora");
     case "characterLora":
-      return tx(locale, "角色 LoRA", "Character LoRA");
+      return t("compute.stageProfile.groupCharacterLora");
     case "optionalExtra":
-      return tx(locale, "可选扩展", "Optional Extra");
+      return t("compute.stageProfile.groupOptionalExtra");
   }
 }
 
@@ -136,9 +80,7 @@ export function resolveLocalInstance(
   fallbackTitle: string,
 ): ComputeInstanceView {
   const existing = instances.find((inst) => inst.kind === "local" || inst.id === "local");
-  if (existing) {
-    return existing;
-  }
+  if (existing) return existing;
   return {
     id: "local",
     kind: "local",

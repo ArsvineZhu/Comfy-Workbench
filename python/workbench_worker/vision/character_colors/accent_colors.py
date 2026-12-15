@@ -63,14 +63,17 @@ def weighted_quantile(values: FloatArray, weights: FloatArray, quantile: float) 
 def same_color_family(first: FloatArray, second: FloatArray) -> bool:
     if lab_delta_e(first, second) < 15.0:
         return True
-    c1, c2 = float(np.linalg.norm(first[1:])), float(np.linalg.norm(second[1:]))
+    c1 = float(np.linalg.norm(first[1:]))
+    c2 = float(np.linalg.norm(second[1:]))
     if min(c1, c2) < 10.0:
         return False
     h1 = math.degrees(math.atan2(float(first[2]), float(first[1]))) % 360.0
     h2 = math.degrees(math.atan2(float(second[2]), float(second[1]))) % 360.0
     hd = min(abs(h1 - h2), 360.0 - abs(h1 - h2))
-    r1, r2 = c1 / max(float(first[0]), 5.0), c2 / max(float(second[0]), 5.0)
-    sim_c, sim_r = abs(c1 - c2) <= 0.25 * max(c1, c2), min(r1, r2) >= 0.7 * max(r1, r2)
+    r1 = c1 / max(float(first[0]), 5.0)
+    r2 = c2 / max(float(second[0]), 5.0)
+    sim_c = abs(c1 - c2) <= 0.25 * max(c1, c2)
+    sim_r = min(r1, r2) >= 0.7 * max(r1, r2)
     return hd <= 25.0 and (sim_c or (hd <= 12.0 and sim_r))
 
 
@@ -78,7 +81,8 @@ def hue_candidates(
     image: Image.Image, core_weights: FloatArray, outside_skin: BoolArray | None
 ) -> list[AccentCandidate]:
     rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
-    rgb, weights = rgba[..., :3].copy(), core_weights.copy()
+    rgb = rgba[..., :3].copy()
+    weights = core_weights.copy()
     if outside_skin is not None:
         weights = np.where((rgba[..., 3] > 127) & (weights == 0) & ~outside_skin, 0.05, weights)
     lab = palette.rgb_to_lab(rgb.reshape(-1, 3)).reshape(rgb.shape)
@@ -89,7 +93,8 @@ def hue_candidates(
     if not bool(np.any(eligible)):
         return []
     fg_center = np.average(lab[core_weights > 0], axis=0, weights=core_weights[core_weights > 0])
-    total, border = float(weights.sum()), np.zeros(weights.shape, dtype=bool)
+    total = float(weights.sum())
+    border = np.zeros(weights.shape, dtype=bool)
     border[[0, -1], :] = border[:, [0, -1]] = True
     results: list[AccentCandidate] = []
     for angle in range(0, 360, 15):
@@ -106,7 +111,8 @@ def hue_candidates(
         tc = weighted_quantile(chroma[group], mass, 0.75)
         tgt = np.array([float(fam[0]), float(fam[1]) / mag * tc, float(fam[2]) / mag * tc], dtype=np.float64)
         rv = rgb[group][int(np.square(labs - tgt).sum(axis=1).argmin())]
-        nov, con = float(np.linalg.norm(fam[1:] - fg_center[1:])), float(np.linalg.norm(fam - fg_center))
+        nov = float(np.linalg.norm(fam[1:] - fg_center[1:]))
+        con = float(np.linalg.norm(fam - fg_center))
         cc, _, stats, _ = connected_components_with_stats(group.astype(np.uint8))
         largest = int(stats[1:, cv2.CC_STAT_AREA].max()) if cc > 1 else 0
         core_sh = float(np.mean(core_weights[group] > 0))

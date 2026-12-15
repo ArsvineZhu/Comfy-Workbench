@@ -65,7 +65,8 @@ class TestLightingNodes(unittest.TestCase):
         self.assertEqual(list(buckets["out"].values()), ["out_p"])
         self.assertEqual(list(buckets["other"].values()), ["other_p"])
         self.assertEqual(list(buckets["clip"].values()), ["clip_p"])
-        node, model = PromptIDELoraBlockWeight(), _DummyPatchTarget("unet")
+        node = PromptIDELoraBlockWeight()
+        model = _DummyPatchTarget("unet")
         clip = _DummyPatchTarget("clip")
         same_m, same_c = node.load_lora(model, clip, "test.safetensors", 0.0, 0.0)
         self.assertIs(same_m, model)
@@ -123,7 +124,8 @@ class TestLightingNodes(unittest.TestCase):
 
     def test_disabled_or_zero_strength_returns_exact_input(self) -> None:
         with self.subTest("test_disabled_or_zero_strength_returns_exact_input"):
-            node, img = PromptIDESkinLightingGrade(), torch.rand((1, 16, 16, 4), dtype=torch.float32)
+            node = PromptIDESkinLightingGrade()
+            img = torch.rand((1, 16, 16, 4), dtype=torch.float32)
             out_off, mask_off = node.grade(img, False, 0.8, 0.5, 0.5, 0.4, 0.3, 15.0, 0.85, parser_backend="color_gate")
             self.assertTrue(torch.equal(out_off, img))
             self.assertEqual(float(mask_off.max().item()), 0.0)
@@ -249,7 +251,8 @@ class TestLightingNodes(unittest.TestCase):
             self.assertGreater(float(out_lab[17:19, 24:40, 1].mean().item()), 0.7)
             self.assertGreater(float(out_lab[17:19, 24:40, 2].mean().item()), 0.8)
             self.assertLess(float(out_lab[52:60, 52:60, 1].mean().item()), -5.5)
-            dark_l, line_l = float(out_lab[2:8, 2:8, 0].mean().item()), float(out_lab[14:16, 28:36, 0].mean().item())
+            dark_l = float(out_lab[2:8, 2:8, 0].mean().item())
+            line_l = float(out_lab[14:16, 28:36, 0].mean().item())
             self.assertGreater(dark_l, 7.0)
             self.assertGreater(line_l, dark_l + 10.0)
             self.assertLess(line_l, 27.0)
@@ -308,7 +311,8 @@ class TestLightingNodes(unittest.TestCase):
                 reference_hwc=bright_ref,
             )
             self.assertFalse(torch.allclose(out_no_ref, out_bright_ref, atol=1e-3))
-            node, batch_src = PromptIDESkinLightingGrade(), src.unsqueeze(0)
+            node = PromptIDESkinLightingGrade()
+            batch_src = src.unsqueeze(0)
             batch_ref = bright_ref.unsqueeze(0)
             disabled_out, _ = node.grade(
                 batch_src,

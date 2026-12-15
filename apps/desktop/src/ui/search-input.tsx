@@ -4,8 +4,10 @@ import { useI18n } from "@/infra/i18n";
 import { Button } from "./button";
 import { cn } from "./utils";
 
-export interface SearchInputProps
-  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> {
+export interface SearchInputProps extends Omit<
+  React.InputHTMLAttributes<HTMLInputElement>,
+  "value" | "onChange"
+> {
   value: string;
   onValueChange: (value: string) => void;
 }

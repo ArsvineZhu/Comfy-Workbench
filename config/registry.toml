@@ -142,8 +142,8 @@ impact = "Maximum time to wait for a single generation run to finish."
 key = "generation.batchProtectedThreshold"
 kind = "int"
 default = 16
-min = 1.0
-max = 1024.0
+min = 2.0
+max = 128.0
 step = 1.0
 carrier = "preferences"
 audience = "token"
@@ -157,10 +157,9 @@ kind = "duration"
 default = "1s"
 min = 0.1
 max = 60.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "generation"
 impact = "Interval between ComfyUI history fallback polls during execution."
 
 [[setting]]
@@ -169,10 +168,9 @@ kind = "duration"
 default = "5s"
 min = 0.5
 max = 120.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "generation"
 impact = "Per-request timeout when polling ComfyUI execution history."
 
 [[setting]]
@@ -182,19 +180,18 @@ default = 4
 min = 1.0
 max = 64.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "generation"
 impact = "Step cadence at which latent preview metadata is emitted."
 
 [[setting]]
 key = "studio.referenceGallery.limit"
 kind = "int"
 default = 24
-min = 1.0
-max = 500.0
-step = 1.0
+min = 8.0
+max = 120.0
+step = 4.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
@@ -207,10 +204,9 @@ kind = "duration"
 default = "160ms"
 min = 0.016
 max = 10.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "studio"
 impact = "Minimum interval between live preview color palette recomputations."
 
 [[setting]]
@@ -220,10 +216,9 @@ default = 32
 min = 8.0
 max = 256.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "studio"
 impact = "Downsampled square resolution used for live preview palette extraction."
 
 [[setting]]
@@ -233,10 +228,9 @@ default = 24
 min = 4.0
 max = 360.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "studio"
 impact = "Number of hue histogram buckets used during live preview clustering."
 
 [[setting]]
@@ -246,10 +240,9 @@ default = 4
 min = 1.0
 max = 16.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "studio"
 impact = "Maximum dominant swatches shown in the live preview palette bar."
 
 [[setting]]
@@ -348,9 +341,9 @@ impact = "Preferred cloud GPU accelerator tier requested on session allocation."
 
 [[setting]]
 key = "compute.defaultStageProfile"
-kind = "string"
+kind = "enum"
 default = "wai"
-pattern = "^[A-Za-z0-9._-]+$"
+choices = ["wai", "noobai", "all", "none"]
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
@@ -361,6 +354,7 @@ impact = "Default checkpoint staging profile mounted into remote sessions."
 key = "compute.defaultStageTiers"
 kind = "list"
 default = ["required", "styleLora", "characterLora"]
+choices = ["required", "styleLora", "characterLora", "optionalExtra"]
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
@@ -418,10 +412,9 @@ default = 3
 min = 0.0
 max = 32.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Maximum retries when acquiring a remote Colab GPU runtime."
 
 [[setting]]
@@ -430,10 +423,9 @@ kind = "duration"
 default = "5s"
 min = 0.5
 max = 300.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Backoff delay between remote GPU allocation attempts."
 
 [[setting]]
@@ -442,10 +434,9 @@ kind = "duration"
 default = "180s"
 min = 10.0
 max = 1800.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Timeout waiting for Colab backend VM assignment."
 
 [[setting]]
@@ -454,10 +445,9 @@ kind = "duration"
 default = "20s"
 min = 1.0
 max = 300.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Timeout for status and health queries against Colab control endpoints."
 
 [[setting]]
@@ -467,10 +457,9 @@ default = 18000
 min = 1024.0
 max = 196608.0
 step = 256.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Minimum free VRAM in MiB required to accept an assigned cloud GPU."
 
 [[setting]]
@@ -479,10 +468,9 @@ kind = "bytes"
 default = 4194304
 min = 65536.0
 max = 134217728.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Chunk size in bytes for multipart file uploads to remote runtimes."
 
 [[setting]]
@@ -491,10 +479,9 @@ kind = "bytes"
 default = 524288
 min = 16384.0
 max = 33554432.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Maximum payload bytes streamed per remote kernel execution cell."
 
 [[setting]]
@@ -515,10 +502,9 @@ kind = "bytes"
 default = 524288000
 min = 1048576.0
 max = 107374182400.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "File size threshold in bytes above which multi-stream download is used."
 
 [[setting]]
@@ -528,10 +514,9 @@ default = 4
 min = 1.0
 max = 32.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Parallel range-request streams used per large staged model file."
 
 [[setting]]
@@ -540,10 +525,9 @@ kind = "duration"
 default = "30s"
 min = 1.0
 max = 600.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Maximum time allowed for tunnel process startup."
 
 [[setting]]
@@ -552,10 +536,9 @@ kind = "duration"
 default = "20s"
 min = 1.0
 max = 600.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Timeout waiting for loopback tunnel readiness probe."
 
 [[setting]]
@@ -565,10 +548,9 @@ default = 2
 min = 0.0
 max = 16.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Maximum automatic tunnel rebuilds on upstream HTTP 429 rate limits."
 
 [[setting]]
@@ -578,10 +560,9 @@ default = 60
 min = 10.0
 max = 1000.0
 step = 10.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Number of trailing tunnel stderr lines captured on failure."
 
 [[setting]]
@@ -590,10 +571,9 @@ kind = "duration"
 default = "2s"
 min = 0.1
 max = 60.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Timeout for lightweight ComfyUI endpoint liveness probes."
 
 [[setting]]
@@ -602,10 +582,9 @@ kind = "duration"
 default = "5s"
 min = 0.5
 max = 120.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "compute"
 impact = "Grace period granted after sending interrupt before aborting transport."
 
 [[setting]]
@@ -628,10 +607,9 @@ default = 0.22
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Minimum co-occurring secondary tag score for explicit NSFW classification."
 
 [[setting]]
@@ -641,10 +619,9 @@ default = 0.38
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Minimum co-occurring tag score required for suggestive rating elevation."
 
 [[setting]]
@@ -654,10 +631,9 @@ default = 0.25
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Minimum explicit rating head probability to mark an image sensitive."
 
 [[setting]]
@@ -667,10 +643,9 @@ default = 0.45
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Minimum questionable rating probability contributing to sensitivity gating."
 
 [[setting]]
@@ -680,10 +655,9 @@ default = 0.62
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Heuristic score cutoff for fast-path explicit preview blurring."
 
 [[setting]]
@@ -693,10 +667,9 @@ default = 0.34
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Minimum central torso skin exposure ratio in fast-path NSFW heuristic."
 
 [[setting]]
@@ -706,10 +679,9 @@ default = 0.42
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Heuristic score cutoff for fast-path suggestive preview caution."
 
 [[setting]]
@@ -719,10 +691,9 @@ default = 0.18
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Minimum overall skin pixel fraction before fast NSFW scoring activates."
 
 [[setting]]
@@ -732,10 +703,9 @@ default = 96
 min = 16.0
 max = 512.0
 step = 8.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "vision"
 impact = "Downsampled side length in pixels for fast NSFW heuristic scans."
 
 [[setting]]
@@ -743,10 +713,9 @@ key = "vision.nsfw.keywordsFile"
 kind = "path"
 default = "data/vision/nsfw_keywords.txt"
 pattern = "^[^\\x00]+$"
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "vision"
 impact = "Relative or absolute path to the NSFW keyword lexicon file."
 
 [[setting]]
@@ -756,10 +725,9 @@ default = 0.10
 min = 0.0
 max = 1.0
 step = 0.01
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "vision"
 impact = "Minimum raw tagger confidence retained in stored vision candidates."
 
 [[setting]]
@@ -795,10 +763,9 @@ default = 32
 min = 1.0
 max = 256.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "vision"
 impact = "Maximum watermark regions returned per analyzed image."
 
 [[setting]]
@@ -806,7 +773,7 @@ key = "vision.colors.maxColors"
 kind = "int"
 default = 3
 min = 1.0
-max = 16.0
+max = 12.0
 step = 1.0
 carrier = "preferences"
 audience = "token"
@@ -821,10 +788,9 @@ default = 30.0
 min = 1.0
 max = 180.0
 step = 0.5
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "vision"
 impact = "CIELAB distance threshold merging neighboring color families."
 
 [[setting]]
@@ -834,10 +800,9 @@ default = 2.3
 min = 0.1
 max = 25.0
 step = 0.1
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "vision"
 impact = "Just-noticeable Delta-E color difference threshold."
 
 [[setting]]
@@ -870,19 +835,18 @@ kind = "duration"
 default = "3s"
 min = 0.5
 max = 60.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "vision"
 impact = "Grace duration before force-killing a stopping vision worker."
 
 [[setting]]
 key = "lora.audit.minShortSideWarn"
 kind = "int"
 default = 512
-min = 64.0
-max = 8192.0
-step = 32.0
+min = 256.0
+max = 2048.0
+step = 64.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
@@ -893,9 +857,9 @@ impact = "Short-side pixel threshold below which dataset audit emits low-res war
 key = "lora.audit.recommendedShortSide"
 kind = "int"
 default = 768
-min = 64.0
-max = 8192.0
-step = 32.0
+min = 256.0
+max = 2048.0
+step = 64.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
@@ -906,8 +870,8 @@ impact = "Recommended minimum short-side resolution for SDXL/NoobAI LoRA trainin
 key = "lora.audit.maxLongSide"
 kind = "int"
 default = 1536
-min = 256.0
-max = 16384.0
+min = 512.0
+max = 4096.0
 step = 64.0
 carrier = "preferences"
 audience = "token"
@@ -922,19 +886,18 @@ default = 6
 min = 0.0
 max = 64.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "lora"
 impact = "Maximum 64-bit dHash Hamming distance flagging near-duplicate images."
 
 [[setting]]
 key = "lora.audit.charQuotaWarnPct"
 kind = "float"
 default = 25.0
-min = 1.0
+min = 5.0
 max = 100.0
-step = 0.5
+step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
@@ -972,7 +935,7 @@ key = "lora.audit.cleanedTagMin"
 kind = "int"
 default = 12
 min = 1.0
-max = 500.0
+max = 100.0
 step = 1.0
 carrier = "preferences"
 audience = "token"
@@ -984,8 +947,8 @@ impact = "Minimum cleaned caption tag count expected per training sample."
 key = "lora.audit.cleanedTagMax"
 kind = "int"
 default = 60
-min = 1.0
-max = 500.0
+min = 5.0
+max = 200.0
 step = 1.0
 carrier = "preferences"
 audience = "token"
@@ -1000,10 +963,9 @@ default = 100
 min = 10.0
 max = 1000.0
 step = 10.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "lora"
 impact = "Number of top frequency tags summarized in dataset audit reports."
 
 [[setting]]
@@ -1013,10 +975,9 @@ default = 1048576
 min = 65536.0
 max = 16777216.0
 step = 65536.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Target pixel area for aspect-ratio bucketing (1024x1024 = 1048576)."
 
 [[setting]]
@@ -1026,10 +987,9 @@ default = 512
 min = 128.0
 max = 4096.0
 step = 64.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Minimum bucket side length in pixels."
 
 [[setting]]
@@ -1039,10 +999,9 @@ default = 1536
 min = 256.0
 max = 8192.0
 step = 64.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Maximum bucket side length in pixels."
 
 [[setting]]
@@ -1052,10 +1011,9 @@ default = 64
 min = 8.0
 max = 256.0
 step = 8.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Pixel alignment quantum for aspect-ratio training buckets."
 
 [[setting]]
@@ -1104,10 +1062,9 @@ default = 16000
 min = 4096.0
 max = 196608.0
 step = 512.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "VRAM threshold in MiB selecting memory-saving batch/checkpointing presets."
 
 [[setting]]
@@ -1117,10 +1074,9 @@ default = 21000
 min = 4096.0
 max = 196608.0
 step = 512.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "VRAM threshold in MiB unlocking standard L4/24GB batch presets."
 
 [[setting]]
@@ -1130,19 +1086,18 @@ default = 70000
 min = 8192.0
 max = 262144.0
 step = 1024.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "VRAM threshold in MiB unlocking A100/H100 high-throughput batch presets."
 
 [[setting]]
 key = "lora.calibration.targetLMean"
 kind = "float"
 default = 62.0
-min = 0.0
-max = 100.0
-step = 0.5
+min = 20.0
+max = 90.0
+step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
@@ -1153,8 +1108,8 @@ impact = "Target CIELAB L* lightness mean for balanced illustration datasets."
 key = "lora.calibration.lTolerance"
 kind = "float"
 default = 8.0
-min = 0.5
-max = 50.0
+min = 1.0
+max = 30.0
 step = 0.5
 carrier = "preferences"
 audience = "token"
@@ -1166,8 +1121,8 @@ impact = "Allowed deviation around targetLMean before luminance drift warns."
 key = "lora.calibration.abCastWarn"
 kind = "float"
 default = 6.5
-min = 0.5
-max = 50.0
+min = 1.0
+max = 30.0
 step = 0.5
 carrier = "preferences"
 audience = "token"
@@ -1180,10 +1135,9 @@ key = "lora.calibration.nightTagsFile"
 kind = "path"
 default = "data/training/night_tags.txt"
 pattern = "^[^\\x00]+$"
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Path to tag list exempting dark/night scenes from low-luminance warnings."
 
 [[setting]]
@@ -1191,10 +1145,9 @@ key = "lora.calibration.sunsetTagsFile"
 kind = "path"
 default = "data/training/sunset_tags.txt"
 pattern = "^[^\\x00]+$"
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Path to tag list exempting warm/sunset scenes from color-cast warnings."
 
 [[setting]]
@@ -1204,10 +1157,9 @@ default = 24
 min = 1.0
 max = 256.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "lora"
 impact = "Maximum user-defined quick-tag palette groups per project."
 
 [[setting]]
@@ -1217,10 +1169,9 @@ default = 64
 min = 1.0
 max = 256.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "lora"
 impact = "Maximum character length of a quick-tag group title."
 
 [[setting]]
@@ -1230,10 +1181,9 @@ default = 100
 min = 1.0
 max = 1000.0
 step = 1.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "immediate"
-surface = "lora"
 impact = "Maximum quick-tag entries allowed inside one group."
 
 [[setting]]
@@ -1243,10 +1193,9 @@ default = 100
 min = 10.0
 max = 10000.0
 step = 10.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Number of initial trainer stdout lines pinned in training logs."
 
 [[setting]]
@@ -1256,10 +1205,9 @@ default = 2000
 min = 50.0
 max = 50000.0
 step = 50.0
-carrier = "preferences"
-audience = "token"
+carrier = "tuning"
+audience = "internal"
 effect = "nextOperation"
-surface = "lora"
 impact = "Rolling tail buffer capacity for trainer output lines."
 
 [[setting]]

@@ -23,6 +23,7 @@ type ProcSpec struct {
 	StderrLimit                     int
 	StdinPipe, StdoutPipe, Detached bool
 }
+
 type ringBuffer struct {
 	mu        sync.Mutex
 	buf       []byte
@@ -36,27 +37,32 @@ func newRingBuffer(capacity int) *ringBuffer {
 	}
 	return &ringBuffer{buf: make([]byte, capacity), cap: capacity}
 }
+
 func (r *ringBuffer) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	total := len(p)
 	if total >= r.cap {
 		copy(r.buf, p[total-r.cap:])
-		r.head, r.full = 0, true
+		r.head = 0
+		r.full = true
 		return total, nil
 	}
 	if first := r.cap - r.head; total <= first {
 		copy(r.buf[r.head:], p)
 		if r.head += total; r.head == r.cap {
-			r.head, r.full = 0, true
+			r.head = 0
+			r.full = true
 		}
 	} else {
 		copy(r.buf[r.head:], p[:first])
 		copy(r.buf, p[first:])
-		r.head, r.full = total-first, true
+		r.head = total - first
+		r.full = true
 	}
 	return total, nil
 }
+
 func (r *ringBuffer) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -78,16 +84,19 @@ type WorkerSpec struct {
 	StderrLimit int
 	RpcTimeout  time.Duration
 }
+
 type WorkerHooks struct {
 	OnProgress func(contract.JobProgress)
 	OnOutput   func(stream, line string)
 	OnPrompt   func(ctx context.Context, prompt contract.InteractivePrompt) (string, error)
 }
+
 type rpcErrorObj struct {
 	Code    int            `json:"code"`
 	Message string         `json:"message"`
 	Data    map[string]any `json:"data,omitempty"`
 }
+
 type rpcEnvelope struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      *int64          `json:"id,omitempty"`
@@ -96,6 +105,7 @@ type rpcEnvelope struct {
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *rpcErrorObj    `json:"error,omitempty"`
 }
+
 type pendingCall struct {
 	id         int64
 	ctx        context.Context
@@ -104,6 +114,7 @@ type pendingCall struct {
 	respCh     chan rpcEnvelope
 	activityCh chan bool
 }
+
 type WorkerClient struct {
 	name                string
 	proc                *Proc
@@ -140,6 +151,7 @@ func StartWorker(ctx context.Context, spec WorkerSpec, stream *diag.Stream) (*Wo
 	go wc.readLoop()
 	return wc, nil
 }
+
 func (w *WorkerClient) writeJSON(v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -153,6 +165,7 @@ func (w *WorkerClient) writeJSON(v any) error {
 	_, err = w.proc.Stdin().Write(append(raw, '\n'))
 	return err
 }
+
 func (w *WorkerClient) closeStdin() {
 	w.writeMu.Lock()
 	if !w.stdinClosed {
@@ -163,6 +176,7 @@ func (w *WorkerClient) closeStdin() {
 	}
 	w.writeMu.Unlock()
 }
+
 func encodeRPCParams(params any) (json.RawMessage, error) {
 	if params == nil {
 		return json.RawMessage(`{}`), nil
@@ -199,6 +213,7 @@ func mapWorkerErrorCode(rpcCode int, data map[string]any) contract.ErrorCode {
 		return contract.ErrUpstream
 	}
 }
+
 func (w *WorkerClient) Call(ctx context.Context, method string, params any, result any, hooks *WorkerHooks) error {
 	id := w.nextID.Add(1)
 	rawParams, err := encodeRPCParams(params)
@@ -283,6 +298,7 @@ func (w *WorkerClient) Call(ctx context.Context, method string, params any, resu
 		}
 	}
 }
+
 func (w *WorkerClient) readLoop() {
 	defer close(w.readerEnd)
 	sc := bufio.NewScanner(w.proc.Stdout())
@@ -330,6 +346,7 @@ func (w *WorkerClient) readLoop() {
 	}
 	w.mu.Unlock()
 }
+
 func (w *WorkerClient) resolveTargetCall(raw json.RawMessage) *pendingCall {
 	var probe struct{ ID, CallID, RequestID *int64 }
 	_ = json.Unmarshal(raw, &probe)
@@ -350,6 +367,7 @@ func (w *WorkerClient) resolveTargetCall(raw json.RawMessage) *pendingCall {
 	}
 	return latest
 }
+
 func notifyActivity(pc *pendingCall, paused bool) {
 	if pc != nil {
 		select {
@@ -358,9 +376,11 @@ func notifyActivity(pc *pendingCall, paused bool) {
 		}
 	}
 }
+
 func (w *WorkerClient) sendPromptReply(promptID, val string, cancelled bool) {
 	_ = w.writeJSON(map[string]any{"jsonrpc": "2.0", "method": "$/prompt_reply", "params": map[string]any{"promptId": promptID, "value": val, "cancelled": cancelled}})
 }
+
 func (w *WorkerClient) handleNotification(method string, raw json.RawMessage) {
 	pc := w.resolveTargetCall(raw)
 	switch method {
@@ -445,6 +465,7 @@ func (w *WorkerClient) handleNotification(method string, raw json.RawMessage) {
 		}()
 	}
 }
+
 func (w *WorkerClient) Close() error {
 	w.mu.Lock()
 	for _, pc := range w.pending {

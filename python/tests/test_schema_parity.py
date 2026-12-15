@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import unittest
 from pathlib import Path
 from typing import cast
@@ -39,8 +40,10 @@ def _assert_matches_schema_object(
 
 class SchemaParityTests(unittest.TestCase):
     def test_exported_schemas_exist_and_cover_worker_methods(self) -> None:
-        vision_defs, cv_defs = _load_defs("vision_rpc.schema.json"), _load_defs("cv_rpc.schema.json")
-        colab_defs, envelope_defs = _load_defs("colab_rpc.schema.json"), _load_defs("rpc_envelope.schema.json")
+        vision_defs = _load_defs("vision_rpc.schema.json")
+        cv_defs = _load_defs("cv_rpc.schema.json")
+        colab_defs = _load_defs("colab_rpc.schema.json")
+        envelope_defs = _load_defs("rpc_envelope.schema.json")
         for name in (
             "VisionTagParams",
             "VisionTagResult",
@@ -106,7 +109,8 @@ class SchemaParityTests(unittest.TestCase):
             '{"jsonrpc":"2.0","id":42,"method":"demo.echo","params":{"hello":"world"},"traceId":"trace-py-42"}'
         )
         _assert_matches_schema_object(self, req_payload, envelope_defs["RpcRequest"], "RpcRequest")
-        out, stdin = io.BytesIO(), io.BytesIO((json.dumps(req_payload) + "\n").encode("utf-8"))
+        out = io.BytesIO()
+        stdin = io.BytesIO((json.dumps(req_payload) + "\n").encode("utf-8"))
         srv = JsonRpcServer(stdin=stdin, stdout=out)
 
         def _handler(params: JsonDict, ctx: RequestContext) -> JsonDict:
@@ -135,7 +139,8 @@ class SchemaParityTests(unittest.TestCase):
         self.assertEqual(cast("dict[str, object]", res_frame["result"]).get("traceId"), "trace-py-42")
 
     def test_worker_servers_register_expected_rpc_methods(self) -> None:
-        vision_srv, cv_srv = build_vision_server(), build_cv_server()
+        vision_srv = build_vision_server()
+        cv_srv = build_cv_server()
         colab_srv = build_colab_server()
         self.assertEqual(
             set(vision_srv.registered_methods()),
@@ -156,6 +161,12 @@ class SchemaParityTests(unittest.TestCase):
                 "colab.drive.check",
                 "colab.drive.mount",
                 "colab.exec",
+                "colab.stage_models",
+                "colab.sync_share_url",
+                "colab.lora.readiness",
+                "colab.lora.fetch_models",
+                "colab.lora.train_start",
+                "colab.lora.train_sync",
                 "colab.upload_chunked",
                 "colab.kernel.list",
                 "colab.kernel.delete",
@@ -164,6 +175,14 @@ class SchemaParityTests(unittest.TestCase):
                 "colab.clear_ssh_sessions",
             },
         )
+
+    def test_go_colab_client_rpcs_are_registered_in_python_worker(self) -> None:
+        colab_client_go = Path(__file__).resolve().parents[2] / "internal" / "adapter" / "colab" / "client.go"
+        src = colab_client_go.read_text(encoding="utf-8")
+        go_methods = set(re.findall(r'c\.call(?:Silent)?\([^,]+,\s*"(colab\.[a-z0-9_.]+)"', src))
+        self.assertTrue(go_methods, "expected colab.* RPC calls in internal/adapter/colab/client.go")
+        registered = set(build_colab_server().registered_methods())
+        self.assertEqual(sorted(go_methods - registered), [], "Go colab client calls RPCs missing from Python worker")
 
 
 if __name__ == "__main__":

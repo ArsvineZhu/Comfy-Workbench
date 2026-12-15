@@ -8,14 +8,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"github.com/Microsoft/go-winio"
-	"golang.org/x/sys/windows"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 )
 
 func windowsPipePath(dataDir string) (string, error) {
@@ -26,18 +27,20 @@ func windowsPipePath(dataDir string) (string, error) {
 	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(abs))))
 	return fmt.Sprintf(`\\.\pipe\comfy-workbench-%x`, sum[:6]), nil
 }
+
 func currentUserSDDL() (string, error) {
-	tok, err := windows.OpenCurrentProcessToken()
-	if err != nil {
+	var tok windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &tok); err != nil {
 		return "", err
 	}
-	defer tok.Close()
+	defer func() { _ = tok.Close() }()
 	tu, err := tok.GetTokenUser()
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("D:P(A;;GA;;;%s)", tu.User.Sid.String()), nil
 }
+
 func ListenPipe(dataDir string) (net.Listener, string, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, "", diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create data directory", nil)
@@ -50,12 +53,17 @@ func ListenPipe(dataDir string) (net.Listener, string, error) {
 	if err != nil {
 		return nil, "", diag.Wrap(err, contract.ErrInternal, "cannot resolve windows user SID", nil)
 	}
-	ln, err := winio.ListenPipe(pipePath, &winio.PipeConfig{SecurityDescriptor: sddl, InputBufferSize: 65536, OutputBufferSize: 65536})
+	ln, err := winio.ListenPipe(pipePath, &winio.PipeConfig{
+		SecurityDescriptor: sddl,
+		InputBufferSize:    65536,
+		OutputBufferSize:   65536,
+	})
 	if err != nil {
 		return nil, "", diag.Wrap(err, contract.ErrDataDirLocked, "cannot listen on windows named pipe", map[string]any{"path": pipePath})
 	}
 	return ln, pipePath, nil
 }
+
 func DialPipe(ctx context.Context, dataDir string) (net.Conn, error) {
 	pipePath, err := windowsPipePath(dataDir)
 	if err != nil {
@@ -78,6 +86,7 @@ func (l *fileLock) Close() error {
 	})
 	return err
 }
+
 func LockDataDir(dataDir string) (io.Closer, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create data directory", nil)

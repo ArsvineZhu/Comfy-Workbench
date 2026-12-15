@@ -20,8 +20,10 @@ from typing import IO, cast
 from urllib.parse import urlparse
 
 _fcntl = None if sys.platform == "win32" else __import__("fcntl")
-STAGING_DIR_NAME, LOCK_FILENAME = ".models_nvme_staging", ".nvme_stager.lock"
-STATUS_FILENAME, TUNING_FILENAME = ".nvme_stage_status.json", "workbench_tuning.json"
+STAGING_DIR_NAME = ".models_nvme_staging"
+LOCK_FILENAME = ".nvme_stager.lock"
+STATUS_FILENAME = ".nvme_stage_status.json"
+TUNING_FILENAME = "workbench_tuning.json"
 _GOOGLE_AGENT_UA = (
     "Mozilla/5.0 (compatible; Google-Agent; "
     "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
@@ -107,7 +109,8 @@ class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
         self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
     ) -> urllib.request.Request | None:
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        ou, nu = urlparse(req.full_url), urlparse(newurl)
+        ou = urlparse(req.full_url)
+        nu = urlparse(newurl)
         if new_req is not None and (ou.scheme.lower(), ou.netloc.lower()) != (nu.scheme.lower(), nu.netloc.lower()):
             for d in (new_req.headers, new_req.unredirected_hdrs):
                 for key in [k for k in d if k.lower() == "authorization"]:
@@ -116,7 +119,8 @@ class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _headers(url: str, *, origin: tuple[str, str], hf_token: str, byte_range: str | None = None) -> dict[str, str]:
-    p, out = urlparse(url), {"User-Agent": _GOOGLE_AGENT_UA}
+    p = urlparse(url)
+    out = {"User-Agent": _GOOGLE_AGENT_UA}
     if hf_token and (p.scheme.lower(), p.netloc.lower()) == origin:
         out["Authorization"] = f"Bearer {hf_token}"
     if byte_range:
@@ -162,7 +166,8 @@ def ensure_symlink_skeleton(drive_models: pathlib.Path, nvme_models: pathlib.Pat
 
 
 def _pwrite_all(fd: int, data: bytes, offset: int, lock: threading.Lock) -> None:
-    view, written = memoryview(data), 0
+    view = memoryview(data)
+    written = 0
     if _PWRITE is not None:
         while written < len(view):
             if (n := _PWRITE(fd, view[written:], offset + written)) <= 0:
@@ -262,7 +267,8 @@ def download_hf_multistream(
     timeout: float,
     hf_token: str = "",
 ) -> int:
-    opener, po = urllib.request.build_opener(_NoAuthCrossHostRedirectHandler()), urlparse(url)
+    opener = urllib.request.build_opener(_NoAuthCrossHostRedirectHandler())
+    po = urlparse(url)
     origin = (po.scheme.lower(), po.netloc.lower())
     part_path.parent.mkdir(parents=True, exist_ok=True)
     part_path.unlink(missing_ok=True)
@@ -302,7 +308,8 @@ def download_hf_multistream(
 
 
 def copy_from_drive(src: pathlib.Path, part_path: pathlib.Path, *, copy_buf_bytes: int, expected_bytes: int = 0) -> int:
-    target, written = (expected_bytes if expected_bytes > 0 else src.stat().st_size), 0
+    target = expected_bytes if expected_bytes > 0 else src.stat().st_size
+    written = 0
     part_path.parent.mkdir(parents=True, exist_ok=True)
     part_path.unlink(missing_ok=True)
     try:
@@ -406,8 +413,10 @@ class _StagerCoordinator:
             self.reserved_bytes = max(0, self.reserved_bytes - needed_bytes)
 
     def promote_one(self, item: dict[str, object], channel: str) -> None:
-        rel, exp = _safe_rel(_as_str(item["rel"], "rel")), _as_int(item.get("bytes"), 0)
-        src, dst = self.drive_models / rel, self.nvme_models / rel
+        rel = _safe_rel(_as_str(item["rel"], "rel"))
+        exp = _as_int(item.get("bytes"), 0)
+        src = self.drive_models / rel
+        dst = self.nvme_models / rel
         if is_real_nvme_file(dst, exp):
             return
         needed = exp if exp > 0 else (src.stat().st_size if src.is_file() else 0)
@@ -416,7 +425,8 @@ class _StagerCoordinator:
         part_path = (
             self.staging_dir / f"{hashlib.sha256(rel.encode('utf-8')).hexdigest()[:12]}_{pathlib.Path(rel).name}.part"
         )
-        used, t = channel, self.tuning
+        used = channel
+        t = self.tuning
         try:
             if channel == "hf":
                 try:
@@ -462,7 +472,8 @@ class _StagerCoordinator:
 def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
     drive_models = pathlib.Path(_as_str(cfg["drive_models"], "drive_models"))
     nvme_models = pathlib.Path(_as_str(cfg["nvme_models"], "nvme_models"))
-    profile, stage_source = str(cfg.get("stage_profile", "none")), str(cfg.get("stage_source", "auto")).lower()
+    profile = str(cfg.get("stage_profile", "none"))
+    stage_source = str(cfg.get("stage_source", "auto")).lower()
     raw_val = cfg.get("stage_models")
     raw_items = (
         [
@@ -493,7 +504,8 @@ def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
     if (lock_fd := acquire_lock(nvme_models.parent / LOCK_FILENAME)) is None:
         return 0
     try:
-        t0, staging_dir = time.monotonic(), nvme_models.parent / STAGING_DIR_NAME
+        t0 = time.monotonic()
+        staging_dir = nvme_models.parent / STAGING_DIR_NAME
         staging_dir.mkdir(parents=True, exist_ok=True)
         for lo in staging_dir.glob("*.part"):
             with contextlib.suppress(OSError):
@@ -504,7 +516,8 @@ def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
             exp = _as_int(item.get("bytes"), 0)
             total_bytes += exp
             if is_real_nvme_file(dst := nvme_models / _safe_rel(_as_str(item["rel"], "rel")), exp):
-                cached_count, cached_bytes = cached_count + 1, cached_bytes + dst.stat().st_size
+                cached_count = cached_count + 1
+                cached_bytes = cached_bytes + dst.stat().st_size
             else:
                 pending.append(item)
         hf_q = [

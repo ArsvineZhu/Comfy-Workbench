@@ -1,5 +1,5 @@
 import type { JobProgress, JobStatus, JobView } from "@comfy-workbench/protocol";
-import { useI18n } from "@/infra/i18n";
+import { isMessageKey, useI18n } from "@/infra/i18n";
 import { cn, formatEta } from "./utils";
 
 export function JobProgressBar({
@@ -30,7 +30,9 @@ export function JobProgressBar({
     <div className={cn("w-full space-y-1", className)}>
       <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fg-secondary)]">
         <span className="truncate">
-          {progress?.message || progress?.phase || t(statusKey)}
+          {progress?.message ||
+            progress?.phase ||
+            (isMessageKey(statusKey) ? t(statusKey) : status)}
         </span>
         <span className="tabular-mono shrink-0 text-[var(--fg-muted)]">
           {progress && progress.total > 0

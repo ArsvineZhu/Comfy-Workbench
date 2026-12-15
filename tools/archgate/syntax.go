@@ -110,7 +110,9 @@ func checkSyntaxRules(rootDir, modPath string, pkg *packages.Package, from pkgCl
 		if !isProd && !checkMagic {
 			continue
 		}
-		fileAllowed, checkedExprs, visitedLits := magicAllowSet[relNodeFile(rootDir, pkg.Fset, file.Pos())], map[ast.Expr]bool{}, map[*ast.BasicLit]bool{}
+		fileAllowed := magicAllowSet[relNodeFile(rootDir, pkg.Fset, file.Pos())]
+		checkedExprs := map[ast.Expr]bool{}
+		visitedLits := map[*ast.BasicLit]bool{}
 		var stack []ast.Node
 		var walk func(n ast.Node)
 		walk = func(n ast.Node) {
@@ -145,9 +147,11 @@ func checkSyntaxRules(rootDir, modPath string, pkg *packages.Package, from pkgCl
 	}
 	return violations
 }
+
 func checkAG05File(rootDir string, pkg *packages.Package, from pkgClass, file *ast.File) []Violation {
 	var violations []Violation
-	baseLower, relLower := strings.ToLower(filepath.Base(pkg.Fset.Position(file.Pos()).Filename)), strings.ToLower(from.rel)
+	baseLower := strings.ToLower(filepath.Base(pkg.Fset.Position(file.Pos()).Filename))
+	relLower := strings.ToLower(from.rel)
 	isPipe := from.layer == "external" && (strings.Contains(baseLower, "pipe") || strings.Contains(relLower, "/pipe"))
 	isTunnel := from.layer == "external" && (strings.Contains(baseLower, "tunnel") || strings.Contains(relLower, "/tunnel"))
 	directCallIdents := map[*ast.Ident]bool{}
@@ -184,6 +188,7 @@ func checkAG05File(rootDir string, pkg *packages.Package, from pkgClass, file *a
 	})
 	return violations
 }
+
 func extractListenAddrArg(fnObj *types.Func, call *ast.CallExpr) (ast.Expr, bool) {
 	sig, ok := fnObj.Type().(*types.Signature)
 	if !ok {
@@ -197,6 +202,7 @@ func extractListenAddrArg(fnObj *types.Func, call *ast.CallExpr) (ast.Expr, bool
 	}
 	return nil, false
 }
+
 func verifyTunnelLoopbackAddr(info *types.Info, file *ast.File, call *ast.CallExpr, addrArg ast.Expr) bool {
 	if tv, ok := info.Types[addrArg]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
 		return strings.HasPrefix(constant.StringVal(tv.Value), "127.0.0.1:")
@@ -208,7 +214,8 @@ func verifyTunnelLoopbackAddr(info *types.Info, file *ast.File, call *ast.CallEx
 			break
 		}
 	}
-	hasLoopback, hasWildcard := false, false
+	hasLoopback := false
+	hasWildcard := false
 	isInt := func(e ast.Expr, want int64) bool {
 		tv, ok := info.Types[e]
 		if !ok || tv.Value == nil || tv.Value.Kind() != constant.Int {
@@ -236,6 +243,7 @@ func verifyTunnelLoopbackAddr(info *types.Info, file *ast.File, call *ast.CallEx
 	})
 	return hasLoopback && !hasWildcard
 }
+
 func calledFuncIdentAndObj(info *types.Info, call *ast.CallExpr) (*ast.Ident, *types.Func) {
 	switch fn := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
@@ -249,6 +257,7 @@ func calledFuncIdentAndObj(info *types.Info, call *ast.CallExpr) (*ast.Ident, *t
 	}
 	return nil, nil
 }
+
 func embeddedTypeName(expr ast.Expr) string {
 	expr = ast.Unparen(expr)
 	if star, ok := expr.(*ast.StarExpr); ok {
@@ -262,6 +271,7 @@ func embeddedTypeName(expr ast.Expr) string {
 	}
 	return ""
 }
+
 func isBannedIdent(ident string) bool {
 	norm := reCamel1.ReplaceAllString(reCamel2.ReplaceAllString(ident, "${1}_${2}"), "${1}_${2}")
 	for _, tok := range strings.FieldsFunc(strings.ToLower(norm), func(r rune) bool { return r == '_' || r == '-' || r == ' ' }) {
@@ -271,11 +281,14 @@ func isBannedIdent(ident string) bool {
 	}
 	return false
 }
+
 func findBannedDDLColumns(sqlText string) []string {
 	clean := reSQLComment.ReplaceAllString(sqlText, " ")
 	var bad []string
 	for _, loc := range reCreateTable.FindAllStringIndex(clean, -1) {
-		depth, inSingle, segStart := 1, false, loc[1]
+		depth := 1
+		inSingle := false
+		segStart := loc[1]
 		checkSeg := func(seg string) {
 			if m := reFirstSQLCol.FindStringSubmatch(seg); len(m) == 5 {
 				col := cmp.Or(m[1], m[2], m[3], m[4])
@@ -303,6 +316,7 @@ func findBannedDDLColumns(sqlText string) []string {
 	}
 	return bad
 }
+
 func isMagicLiteralExempt(info *types.Info, target ast.Node, signedRaw, unsignedRaw string, ancestors []ast.Node, fileInAllowTOML bool) bool {
 	lowUnsigned := strings.ToLower(strings.ReplaceAll(unsignedRaw, "_", ""))
 	if strings.HasPrefix(lowUnsigned, "0x") || strings.HasPrefix(lowUnsigned, "0o") || strings.HasPrefix(lowUnsigned, "0b") {
@@ -316,7 +330,8 @@ func isMagicLiteralExempt(info *types.Info, target ast.Node, signedRaw, unsigned
 	} else if fVal, fErr := strconv.ParseFloat(cleanSigned, 64); fErr == nil && (fVal == -1 || fVal == 0 || fVal == 1 || fVal == 2 || fVal == 100) {
 		return true
 	}
-	inConstDecl, child := false, target
+	inConstDecl := false
+	child := target
 	for i := len(ancestors) - 1; i >= 0; i-- {
 		switch anc := ancestors[i].(type) {
 		case *ast.GenDecl:
@@ -340,16 +355,19 @@ func isMagicLiteralExempt(info *types.Info, target ast.Node, signedRaw, unsigned
 	}
 	return inConstDecl && fileInAllowTOML
 }
+
 func isStrconvRadixOrBitSizeArg(info *types.Info, target ast.Node, val int64, ancestors []ast.Node) bool {
 	if info == nil {
 		return false
 	}
-	argNode, callIdx := target, len(ancestors)-1
+	argNode := target
+	callIdx := len(ancestors) - 1
 	for callIdx >= 0 {
 		if _, isParen := ancestors[callIdx].(*ast.ParenExpr); !isParen {
 			break
 		}
-		argNode, callIdx = ancestors[callIdx], callIdx-1
+		argNode = ancestors[callIdx]
+		callIdx--
 	}
 	if callIdx < 0 {
 		return false

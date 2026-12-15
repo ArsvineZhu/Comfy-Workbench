@@ -72,7 +72,8 @@ def _launch_background_stager(
     if _is_stager_active(work_dir / ".nvme_stager.lock"):
         print("[stager] Background NVMe promotion already active.", flush=True)
         return
-    stager_py, cfg_json = work_dir / "_nvme_stager.py", work_dir / "_nvme_stager_cfg.json"
+    stager_py = work_dir / "_nvme_stager.py"
+    cfg_json = work_dir / "_nvme_stager_cfg.json"
     stager_py.write_text(stager_script, encoding="utf-8")
     payload: dict[str, object] = {
         "drive_models": str(drive_root / "models"),
@@ -143,11 +144,9 @@ def main() -> int:
     drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
     comfy_root = pathlib.Path(_as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
     nvme_dir = pathlib.Path(_as_str(cfg.get("remote_nvme_models", "/content/models_nvme"), "remote_nvme_models"))
-    pin, c_repo, c_sha = (
-        bool(cfg.get("pin_commits", True)),
-        _as_str(cfg["comfyui_repo"], "comfyui_repo"),
-        _as_str(cfg["comfyui_commit"], "comfyui_commit"),
-    )
+    pin = bool(cfg.get("pin_commits", True))
+    c_repo = _as_str(cfg["comfyui_repo"], "comfyui_repo")
+    c_sha = _as_str(cfg["comfyui_commit"], "comfyui_commit")
     raw_cn = cfg.get("custom_nodes")
     custom_nodes = (
         [
@@ -169,10 +168,8 @@ def main() -> int:
     tuning_path: pathlib.Path | None = None
     if isinstance(tr := cfg.get("tuning"), dict):
         comfy_root.parent.mkdir(parents=True, exist_ok=True)
-        tuning_path, tmp_tp = (
-            comfy_root.parent / "workbench_tuning.json",
-            comfy_root.parent / f".workbench_tuning.json.tmp.{os.getpid()}",
-        )
+        tuning_path = comfy_root.parent / "workbench_tuning.json"
+        tmp_tp = comfy_root.parent / f".workbench_tuning.json.tmp.{os.getpid()}"
         tmp_tp.write_text(
             json.dumps({str(k): v for k, v in cast("dict[object, object]", tr).items()}, ensure_ascii=False, indent=2),
             encoding="utf-8",

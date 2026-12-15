@@ -3,11 +3,12 @@ package external
 import (
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
-	toml "github.com/pelletier/go-toml/v2"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	toml "github.com/pelletier/go-toml/v2"
 )
 
 type localTomlConfig struct {
@@ -89,6 +90,7 @@ func expandHome(p string) (string, error) {
 	}
 	return p, nil
 }
+
 func ResolveDataDir(flagDir, localConfigPath string) (string, error) {
 	for _, src := range []struct{ val, msg string }{
 		{strings.TrimSpace(flagDir), "cannot expand home directory"},
@@ -131,6 +133,7 @@ func ResolveDataDir(flagDir, localConfigPath string) (string, error) {
 	}
 	return filepath.Abs(filepath.Join(base, "comfy-workbench"))
 }
+
 func osUserDataBase() (string, error) {
 	switch runtime.GOOS {
 	case "windows":

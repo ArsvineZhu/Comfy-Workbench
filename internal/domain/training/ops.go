@@ -1,12 +1,11 @@
 package training
 
 import (
-	"context"
-	"strings"
-
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/catalog"
 	"comfy-workbench/internal/contract"
+	"context"
+	"strings"
 )
 
 type emptyInput struct{}

@@ -14,7 +14,10 @@ BinKey = tuple[int, int, int]
 FloatArray = NDArray[np.float64]
 Int32Array = NDArray[np.int32]
 Int64Array = NDArray[np.int64]
-FINE_SCALE, COARSE_SCALE, MAX_IMAGE_PIXELS, MAX_IMAGE_DIMENSION = 1.0, 5.0, 50_000_000, 10_000
+FINE_SCALE = 1.0
+COARSE_SCALE = 5.0
+MAX_IMAGE_PIXELS = 50_000_000
+MAX_IMAGE_DIMENSION = 10_000
 
 
 def _scipy_label(mask: NDArray[np.bool_], structure: NDArray[np.int_]) -> tuple[Int32Array, int]:
@@ -54,7 +57,9 @@ class ColorMetrics:
 def rgb_to_lab(rgb: NDArray[np.uint8] | NDArray[np.int64] | FloatArray) -> FloatArray:
     n = np.asarray(rgb, dtype=np.float64) / 255.0
     lin = np.where(n > 0.04045, ((n + 0.055) / 1.055) ** 2.4, n / 12.92)
-    r, g, b = lin[:, 0], lin[:, 1], lin[:, 2]
+    r = lin[:, 0]
+    g = lin[:, 1]
+    b = lin[:, 2]
     x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047
     y = r * 0.2126729 + g * 0.7151522 + b * 0.0721750
     z = (r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883
@@ -87,9 +92,13 @@ def prepare_data(source: Image.Image, *, jnd: float) -> PreparedData:
     sc = 256 / max(w0, h0)
     img = source.resize((max(1, int(w0 * sc)), max(1, int(h0 * sc))), Image.Resampling.LANCZOS) if sc < 1 else source
     pixels = np.asarray(img.convert("RGB"), dtype=np.uint8)
-    h, w = int(pixels.shape[0]), int(pixels.shape[1])
-    lab, fs, cs = rgb_to_lab(pixels.reshape(-1, 3)).reshape(h, w, 3), FINE_SCALE * jnd, COARSE_SCALE * jnd
-    fine_b, coarse_b = np.round(lab / fs).astype(np.int32), np.round(lab / cs).astype(np.int32)
+    h = int(pixels.shape[0])
+    w = int(pixels.shape[1])
+    lab = rgb_to_lab(pixels.reshape(-1, 3)).reshape(h, w, 3)
+    fs = FINE_SCALE * jnd
+    cs = COARSE_SCALE * jnd
+    fine_b = np.round(lab / fs).astype(np.int32)
+    coarse_b = np.round(lab / cs).astype(np.int32)
     mapped_c = np.round(fine_b.astype(np.float64) * fs / cs).astype(np.int32)
     uniq, cnts = np.unique(coarse_b.reshape(-1, 3), axis=0, return_counts=True)
     cbins = {
@@ -101,7 +110,8 @@ def prepare_data(source: Image.Image, *, jnd: float) -> PreparedData:
 
 def _coarse_neighbors(data: PreparedData) -> dict[BinKey, set[BinKey]]:
     h, w = data.image_shape
-    enc, pairs = encode_bins(data.mapped_coarse), list[Int64Array]()
+    enc = encode_bins(data.mapped_coarse)
+    pairs = list[Int64Array]()
     for dy, dx in ((0, 1), (1, -1), (1, 0), (1, 1)):
         src = enc[max(0, -dy) : h - max(0, dy), max(0, -dx) : w - max(0, dx)]
         dst = enc[max(0, dy) : h - max(0, -dy), max(0, dx) : w - max(0, -dx)]
@@ -111,14 +121,17 @@ def _coarse_neighbors(data: PreparedData) -> dict[BinKey, set[BinKey]]:
     if pairs:
         edges = np.unique(np.concatenate(pairs), axis=0)
         for a, b in zip(decode_bins(edges[:, 0]), decode_bins(edges[:, 1]), strict=True):
-            ka, kb = (int(a[0]), int(a[1]), int(a[2])), (int(b[0]), int(b[1]), int(b[2]))
+            ka = (int(a[0]), int(a[1]), int(a[2]))
+            kb = (int(b[0]), int(b[1]), int(b[2]))
             neighbors[ka].add(kb)
             neighbors[kb].add(ka)
     return neighbors
 
 
 def compute_color_metrics(data: PreparedData) -> dict[BinKey, ColorMetrics]:
-    neighbors, enc, struct = _coarse_neighbors(data), encode_bins(data.coarse_binned), np.ones((3, 3), dtype=int)
+    neighbors = _coarse_neighbors(data)
+    enc = encode_bins(data.coarse_binned)
+    struct = np.ones((3, 3), dtype=int)
     metrics: dict[BinKey, ColorMetrics] = {}
     for key, bd in data.coarse_bins.items():
         comps, cnt = _scipy_label(enc == encode_bin_key(key), struct)

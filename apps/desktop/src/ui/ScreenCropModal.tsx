@@ -25,12 +25,7 @@ interface CropDragSession {
   readonly rect: CropRect | null;
 }
 
-export function ScreenCropModal({
-  open,
-  imageDataUrl,
-  onCancel,
-  onConfirm,
-}: ScreenCropModalProps) {
+export function ScreenCropModal({ open, imageDataUrl, onCancel, onConfirm }: ScreenCropModalProps) {
   const { t } = useI18n();
   const imgRef = useRef<HTMLImageElement | null>(null);
   const currentKey = open ? (imageDataUrl ?? "") : "";

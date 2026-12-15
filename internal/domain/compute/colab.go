@@ -50,7 +50,11 @@ func (s *Service) CreateSSHKey(_ context.Context, _ auth.Access, in contract.Com
 	if !in.Overwrite {
 		if privRaw, err := os.ReadFile(privPath); err == nil && len(privRaw) > 0 {
 			pubRaw, _ := os.ReadFile(pubPath)
-			return contract.ComputeSshKeyView{PrivateKeyPath: privPath, PublicKeyPath: pubPath, AuthorizedKey: strings.TrimSpace(string(pubRaw))}, nil
+			return contract.ComputeSshKeyView{
+				PrivateKeyPath: privPath,
+				PublicKeyPath:  pubPath,
+				AuthorizedKey:  strings.TrimSpace(string(pubRaw)),
+			}, nil
 		}
 	}
 	kp, err := colab.GenerateEd25519KeyPair("comfy-workbench")
@@ -63,11 +67,21 @@ func (s *Service) CreateSSHKey(_ context.Context, _ auth.Access, in contract.Com
 	if err := store.CommitBytes(pubPath, kp.AuthorizedKey); err != nil {
 		return contract.ComputeSshKeyView{}, diag.Wrap(err, contract.ErrDataDirUnusable, "failed to persist ssh public key", nil)
 	}
-	return contract.ComputeSshKeyView{PrivateKeyPath: privPath, PublicKeyPath: pubPath, AuthorizedKey: strings.TrimSpace(string(kp.AuthorizedKey)), Fingerprint: kp.Fingerprint}, nil
+	return contract.ComputeSshKeyView{
+		PrivateKeyPath: privPath,
+		PublicKeyPath:  pubPath,
+		AuthorizedKey:  strings.TrimSpace(string(kp.AuthorizedKey)),
+		Fingerprint:    kp.Fingerprint,
+	}, nil
 }
 
 func (s *Service) ColabUp(ctx context.Context, access auth.Access, in contract.ComputeColabUpInput) (contract.JobView, error) {
-	jobID, err := s.work.Enqueue(ctx, nil, work.EnqueueReq{Kind: jobKindColabUp, Label: "compute.colab.up", CallerID: access.CallerID(), Payload: in})
+	jobID, err := s.work.Enqueue(ctx, nil, work.EnqueueReq{
+		Kind:     jobKindColabUp,
+		Label:    "compute.colab.up",
+		CallerID: access.CallerID(),
+		Payload:  in,
+	})
 	if err != nil {
 		return contract.JobView{}, err
 	}
@@ -83,6 +97,7 @@ func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error)
 		return nil, diag.Wrap(err, contract.ErrValidation, "invalid compute.colab.up payload", nil)
 	}
 	prefs := s.cfg.Prefs().Compute
+	compTuning := s.cfg.Tuning().Compute
 	gpu := strings.TrimSpace(in.GPU)
 	if gpu == "" {
 		gpu = prefs.DefaultGpu
@@ -95,18 +110,30 @@ func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error)
 	if profile == "" {
 		profile = prefs.DefaultStageProfile
 	}
-	hooks, retries := colab.HooksForJob(job), prefs.Colab.GpuRetryAttempts
-	sess, err := s.client.CreateSession(ctx, colab.CreateSessionRequest{Session: sessName, AssignTimeout: prefs.Colab.AssignTimeout.Seconds(), QueryTimeout: prefs.Colab.QueryTimeout.Seconds(), GPU: gpu, Retries: &retries}, hooks)
+	hooks := colab.HooksForJob(job)
+	retries := compTuning.Colab.GpuRetryAttempts
+	sess, err := s.client.CreateSession(ctx, colab.CreateSessionRequest{
+		Session:       sessName,
+		AssignTimeout: compTuning.Colab.AssignTimeout.Seconds(),
+		QueryTimeout:  compTuning.Colab.QueryTimeout.Seconds(),
+		GPU:           gpu,
+		Retries:       &retries,
+	}, hooks)
 	if err != nil {
 		return nil, err
 	}
 	if in.MountDrive {
-		if _, err := s.client.DriveMount(ctx, colab.DriveRequest{Session: sess.Name, DriveRoot: s.cfg.Prefs().Lora.Cloud.DriveRoot, QueryTimeout: prefs.Colab.QueryTimeout.Seconds()}, hooks); err != nil {
+		_, err := s.client.DriveMount(ctx, colab.DriveRequest{
+			Session:      sess.Name,
+			DriveRoot:    s.cfg.Prefs().Lora.Cloud.DriveRoot,
+			QueryTimeout: compTuning.Colab.QueryTimeout.Seconds(),
+		}, hooks)
+		if err != nil {
 			return nil, err
 		}
 	}
 	if profile != "" && profile != "none" {
-		if err := s.execStageProfile(ctx, sess.Name, profile, prefs.DefaultStageDriveLoras, job); err != nil {
+		if err := s.execStageProfile(ctx, sess.Name, profile, prefs.DefaultStageDriveLoras, in.RemotePort, job); err != nil {
 			return nil, err
 		}
 	}
@@ -117,11 +144,16 @@ func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error)
 		if remPort <= 0 {
 			remPort = prefs.Local.Port
 		}
-		tunView, tunErr := s.ColabTunnel(ctx, auth.Access{}, contract.ComputeColabTunnelInput{SessionName: sess.Name, LocalPort: in.LocalPort, RemoteAddr: fmt.Sprintf("127.0.0.1:%d", remPort)})
+		tunView, tunErr := s.ColabTunnel(ctx, auth.Access{}, contract.ComputeColabTunnelInput{
+			SessionName: sess.Name,
+			LocalPort:   in.LocalPort,
+			RemoteAddr:  fmt.Sprintf("127.0.0.1:%d", remPort),
+		})
 		if tunErr != nil {
 			return nil, tunErr
 		}
-		tunnelPort, baseURL = tunView.LocalPort, tunView.BaseURL
+		tunnelPort = tunView.LocalPort
+		baseURL = tunView.BaseURL
 	}
 	now := formatTS(time.Now().UTC())
 	if err := s.work.Change(ctx, func(c *work.Change) error {
@@ -137,11 +169,21 @@ func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error)
 	}); err != nil {
 		return nil, err
 	}
-	return map[string]any{"sessionName": sess.Name, "hardware": sess.Hardware, "baseUrl": baseURL, "tunnelPort": tunnelPort}, nil
+	return map[string]any{
+		"sessionName": sess.Name,
+		"hardware":    sess.Hardware,
+		"baseUrl":     baseURL,
+		"tunnelPort":  tunnelPort,
+	}, nil
 }
 
 func (s *Service) ColabStage(ctx context.Context, access auth.Access, in contract.ComputeColabStageInput) (contract.JobView, error) {
-	jobID, err := s.work.Enqueue(ctx, nil, work.EnqueueReq{Kind: jobKindColabStage, Label: "compute.colab.stage", CallerID: access.CallerID(), Payload: in})
+	jobID, err := s.work.Enqueue(ctx, nil, work.EnqueueReq{
+		Kind:     jobKindColabStage,
+		Label:    "compute.colab.stage",
+		CallerID: access.CallerID(),
+		Payload:  in,
+	})
 	if err != nil {
 		return contract.JobView{}, err
 	}
@@ -161,7 +203,7 @@ func (s *Service) runColabStageJob(ctx context.Context, job *work.Job) (any, err
 	if profile == "" {
 		profile = s.cfg.Prefs().Compute.DefaultStageProfile
 	}
-	if err := s.execStageProfile(ctx, sessName, profile, in.IncludeDriveLoR, job); err != nil {
+	if err := s.execStageProfile(ctx, sessName, profile, in.IncludeDriveLoR, 0, job); err != nil {
 		return nil, err
 	}
 	now := formatTS(time.Now().UTC())
@@ -172,19 +214,50 @@ func (s *Service) runColabStageJob(ctx context.Context, job *work.Job) (any, err
 	return map[string]any{"sessionName": sessName, "stageProfile": profile}, nil
 }
 
-func (s *Service) execStageProfile(ctx context.Context, sessionName, profile string, includeDriveLoras bool, job *work.Job) error {
-	var models []contract.ModelSpec
+func (s *Service) execStageProfile(ctx context.Context, sessionName, profile string, includeDriveLoras bool, remotePort int, job *work.Job) error {
+	models := []contract.ModelSpec{}
 	if s.deps.Models != nil {
-		if view, err := s.deps.Models.ResolveStageProfile(ctx, profile); err == nil {
+		if view, err := s.deps.Models.ResolveStageProfile(ctx, profile); err == nil && view.Models != nil {
 			models = view.Models
 		}
 	}
-	payload, err := json.Marshal(stageScriptPayload{Profile: profile, IncludeDriveLoras: includeDriveLoras, Models: models, DriveRoot: s.cfg.Prefs().Lora.Cloud.DriveRoot})
-	if err != nil {
-		return err
+	allPrefs := s.cfg.Prefs()
+	allTuning := s.cfg.Tuning()
+	compPrefs := allPrefs.Compute
+	compTuning := allTuning.Compute
+	if remotePort <= 0 {
+		remotePort = compPrefs.Local.Port
 	}
-	qTimeout, stream := s.cfg.Prefs().Compute.Colab.QueryTimeout.Seconds(), true
-	res, err := s.client.Exec(ctx, colab.ExecRequest{Session: sessionName, Script: "STAGE_MODELS_JSON=" + string(payload), QueryTimeout: &qTimeout, Stream: &stream}, colab.HooksForJob(job))
+	tuning := map[string]any{}
+	if compPrefs.Stager.FreeReserveBytes > 0 {
+		tuning["minFreeHeadroomBytes"] = compPrefs.Stager.FreeReserveBytes
+	}
+	if compTuning.Stager.DirectThresholdBytes > 0 {
+		tuning["hfDirectMinBytes"] = compTuning.Stager.DirectThresholdBytes
+	}
+	if compTuning.Stager.StreamsPerFile > 0 {
+		tuning["hfStreamsPerFile"] = compTuning.Stager.StreamsPerFile
+	}
+	if compTuning.Colab.MinFreeVramMib > 0 {
+		tuning["minFreeVramMib"] = compTuning.Colab.MinFreeVramMib
+	}
+	if allTuning.Lora.Train.VramHighMib > 0 {
+		tuning["highVramMib"] = allTuning.Lora.Train.VramHighMib
+	}
+	if allTuning.Lora.Train.VramUltraMib > 0 {
+		tuning["ultraVramMib"] = allTuning.Lora.Train.VramUltraMib
+	}
+	res, err := s.client.StageModels(ctx, colab.StageModelsRequest{
+		Session:           sessionName,
+		Profile:           profile,
+		IncludeDriveLoras: includeDriveLoras,
+		DriveRoot:         allPrefs.Lora.Cloud.DriveRoot,
+		Models:            models,
+		RemotePort:        remotePort,
+		QueryTimeout:      compTuning.Colab.QueryTimeout.Seconds(),
+		Stream:            true,
+		Tuning:            tuning,
+	}, colab.HooksForJob(job))
 	if err != nil {
 		return err
 	}
@@ -222,15 +295,22 @@ func (s *Service) ColabTunnel(ctx context.Context, _ auth.Access, in contract.Co
 		}
 	}
 	if pubRaw, _ := os.ReadFile(keyPath + ".pub"); len(pubRaw) > 0 {
-		qTimeout, stream := s.cfg.Prefs().Compute.Colab.QueryTimeout.Seconds(), false
+		qTimeout := s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds()
+		stream := false
+		installPy := fmt.Sprintf(
+			"import pathlib\np = pathlib.Path.home() / '.ssh'\np.mkdir(mode=0o700, parents=True, exist_ok=True)\nak = p / 'authorized_keys'\nkey = %q\nlines = ak.read_text(encoding='utf-8').splitlines() if ak.is_file() else []\nif key not in lines:\n    ak.write_text('\\n'.join([*lines, key]) + '\\n', encoding='utf-8')\nak.chmod(0o600)\n",
+			strings.TrimSpace(string(pubRaw)),
+		)
 		_, _ = s.client.Exec(ctx, colab.ExecRequest{
 			Session:      sessName,
-			Script:       "mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\\n' " + shellQuote(strings.TrimSpace(string(pubRaw))) + " >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
+			Script:       installPy,
 			QueryTimeout: &qTimeout,
 			Stream:       &stream,
 		}, nil)
 	}
-	prefs, tun := s.cfg.Prefs().Compute, s.cfg.Tuning().External
+	prefs := s.cfg.Prefs().Compute
+	tunComp := s.cfg.Tuning().Compute
+	tun := s.cfg.Tuning().External
 	remoteAddr := strings.TrimSpace(in.RemoteAddr)
 	if remoteAddr == "" {
 		remoteAddr = fmt.Sprintf("127.0.0.1:%d", prefs.Local.Port)
@@ -244,12 +324,20 @@ func (s *Service) ColabTunnel(ctx context.Context, _ auth.Access, in contract.Co
 		_ = prev.Close()
 	}
 	tunnel, err := colab.OpenTunnel(context.Background(), colab.TunnelConfig{
-		SessionName: sessName, LocalPort: in.LocalPort, RemoteAddr: remoteAddr, PrivateKeyPEM: privPEM,
-		ProxyPath: cOpts.ProxyPath, ProxyArgs: cOpts.ProxyArgs(sessName, keyPath), ProxyEnv: cOpts.Env,
-		WorkDir: cOpts.WorkDir, StartupTimeout: prefs.Tunnel.StartupTimeout, CancelGrace: prefs.CancelGrace,
-		StderrLimit: tun.Process.StderrRing << 10, Max429Recoveries: prefs.Tunnel.Max429Recoveries,
+		SessionName:      sessName,
+		LocalPort:        in.LocalPort,
+		RemoteAddr:       remoteAddr,
+		PrivateKeyPEM:    privPEM,
+		ProxyPath:        cOpts.ProxyPath,
+		ProxyArgs:        cOpts.ProxyArgs(sessName, keyPath),
+		ProxyEnv:         cOpts.Env,
+		WorkDir:          cOpts.WorkDir,
+		StartupTimeout:   tunComp.Tunnel.StartupTimeout,
+		CancelGrace:      tunComp.CancelGrace,
+		StderrLimit:      tun.Process.StderrRing << 10,
+		Max429Recoveries: tunComp.Tunnel.Max429Recoveries,
 		On429Clear: func(cctx context.Context) (int, error) {
-			return s.client.ClearSSHSessions(cctx, sessName, prefs.Colab.QueryTimeout.Seconds())
+			return s.client.ClearSSHSessions(cctx, sessName, tunComp.Colab.QueryTimeout.Seconds())
 		},
 	})
 	if err != nil {
@@ -267,18 +355,38 @@ func (s *Service) ColabTunnel(ctx context.Context, _ auth.Access, in contract.Co
 		c.Emit(contract.EventComputeUpdated{ActiveTarget: "colab", State: "tunneled"}, []string{"compute"}, nil, contract.SensMetadata)
 		return nil
 	})
-	return contract.ComputeColabTunnelView{SessionName: sessName, LocalPort: tunnel.LocalPort(), BaseURL: tunnel.BaseURL(), State: "connected", Recoveries: tunnel.Recoveries()}, nil
+	return contract.ComputeColabTunnelView{
+		SessionName: sessName,
+		LocalPort:   tunnel.LocalPort(),
+		BaseURL:     tunnel.BaseURL(),
+		State:       "connected",
+		Recoveries:  tunnel.Recoveries(),
+	}, nil
 }
 
 func (s *Service) ColabShare(ctx context.Context, _ auth.Access, in contract.ComputeColabShareInput) (contract.RemoteExecOutput, error) {
-	if strings.TrimSpace(in.ShareURL) == "" {
+	if s.client == nil {
+		return contract.RemoteExecOutput{}, diag.NewFault(contract.ErrWorkerUnavailable, "colab worker unavailable", nil)
+	}
+	shareURL := strings.TrimSpace(in.ShareURL)
+	if shareURL == "" {
 		return contract.RemoteExecOutput{}, diag.NewFault(contract.ErrValidation, "shareUrl is required", nil)
 	}
 	sessName, err := s.resolveSessionName(ctx, in.SessionName)
 	if err != nil {
 		return contract.RemoteExecOutput{}, err
 	}
-	return s.ExecRemote(ctx, contract.RemoteExecRequest{SessionName: sessName, Script: "SYNC_SHARE_URL=" + shellQuote(strings.TrimSpace(in.ShareURL))}, nil)
+	res, err := s.client.SyncShareURL(ctx, colab.SyncShareURLRequest{
+		Session:      sessName,
+		ShareURL:     shareURL,
+		DriveRoot:    s.cfg.Prefs().Lora.Cloud.DriveRoot,
+		QueryTimeout: s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds(),
+		Stream:       true,
+	}, nil)
+	if err != nil {
+		return contract.RemoteExecOutput{}, err
+	}
+	return contract.RemoteExecOutput{ExitCode: res.ExitCode, Output: res.Output}, nil
 }
 
 func (s *Service) ColabStop(ctx context.Context, _ auth.Access, in contract.ComputeColabStopInput) (contract.ComputeStatusOutput, error) {
@@ -296,8 +404,15 @@ func (s *Service) ColabStop(ctx context.Context, _ auth.Access, in contract.Comp
 	if tun != nil {
 		_ = tun.Close()
 	}
-	qTimeout, tracked := s.cfg.Prefs().Compute.Colab.QueryTimeout.Seconds(), true
-	if _, err := s.client.StopSession(ctx, colab.StopSessionRequest{Session: sessName, IsTracked: &tracked, VerifyTimeoutS: qTimeout, QueryTimeout: qTimeout}); err != nil {
+	qTimeout := s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds()
+	tracked := true
+	_, err = s.client.StopSession(ctx, colab.StopSessionRequest{
+		Session:        sessName,
+		IsTracked:      &tracked,
+		VerifyTimeoutS: qTimeout,
+		QueryTimeout:   qTimeout,
+	})
+	if err != nil {
 		return contract.ComputeStatusOutput{}, err
 	}
 	now := formatTS(time.Now().UTC())
@@ -322,7 +437,7 @@ func (s *Service) resolveSessionName(ctx context.Context, explicit string) (stri
 		}
 	}
 	if s.client != nil {
-		if list, err := s.client.ListSessions(ctx, s.cfg.Prefs().Compute.Colab.QueryTimeout.Seconds()); err == nil && len(list) > 0 {
+		if list, err := s.client.ListSessions(ctx, s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds()); err == nil && len(list) > 0 {
 			return list[0].Name, nil
 		}
 	}
@@ -337,11 +452,14 @@ func (s *Service) ColabSessionState(ctx context.Context, preferredSession string
 	if err != nil {
 		return contract.RemoteSessionState{}, err
 	}
-	out := contract.RemoteSessionState{Authenticated: authSt.Authenticated, Account: authSt.Account}
+	out := contract.RemoteSessionState{
+		Authenticated: authSt.Authenticated,
+		Account:       authSt.Account,
+	}
 	if !authSt.Authenticated {
 		return out, nil
 	}
-	qTimeout := s.cfg.Prefs().Compute.Colab.QueryTimeout.Seconds()
+	qTimeout := s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds()
 	if sessions, listErr := s.client.ListSessions(ctx, qTimeout); listErr == nil && len(sessions) > 0 {
 		chosen := sessions[0]
 		for _, item := range sessions {
@@ -350,7 +468,9 @@ func (s *Service) ColabSessionState(ctx context.Context, preferredSession string
 				break
 			}
 		}
-		out.SessionAvailable, out.SessionName, out.Hardware = true, chosen.Name, chosen.Hardware
+		out.SessionAvailable = true
+		out.SessionName = chosen.Name
+		out.Hardware = chosen.Hardware
 		if mounted, dErr := s.client.DriveCheck(ctx, chosen.Name, s.cfg.Prefs().Lora.Cloud.DriveRoot, qTimeout); dErr == nil {
 			out.DriveMounted = mounted
 		}
@@ -363,24 +483,87 @@ func (s *Service) ColabSessionState(ctx context.Context, preferredSession string
 	return out, nil
 }
 
-func (s *Service) ExecRemote(ctx context.Context, req contract.RemoteExecRequest, job *work.Job) (contract.RemoteExecOutput, error) {
+func (s *Service) LoraReadiness(ctx context.Context, sessionName, projectName, baseModel, driveRoot, loraRoot string) (colab.LoraReadinessResult, error) {
+	if s.client == nil {
+		return colab.LoraReadinessResult{}, diag.NewFault(contract.ErrWorkerUnavailable, "colab worker unavailable", nil)
+	}
+	sessName, err := s.resolveSessionName(ctx, sessionName)
+	if err != nil {
+		return colab.LoraReadinessResult{}, err
+	}
+	return s.client.LoraReadiness(ctx, colab.LoraReadinessRequest{
+		Session:      sessName,
+		ProjectName:  projectName,
+		BaseModel:    baseModel,
+		DriveRoot:    driveRoot,
+		LoraRoot:     loraRoot,
+		QueryTimeout: s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds(),
+	})
+}
+
+func (s *Service) LoraFetchModels(ctx context.Context, sessionName, projectName, driveRoot string, models []any, job *work.Job) (contract.RemoteExecOutput, error) {
 	if s.client == nil {
 		return contract.RemoteExecOutput{}, diag.NewFault(contract.ErrWorkerUnavailable, "colab worker unavailable", nil)
 	}
-	sessName, err := s.resolveSessionName(ctx, req.SessionName)
+	sessName, err := s.resolveSessionName(ctx, sessionName)
 	if err != nil {
 		return contract.RemoteExecOutput{}, err
 	}
-	qTimeout, stream := s.cfg.Prefs().Compute.Colab.QueryTimeout.Seconds(), req.Stream
 	var jb colab.JobBridge
 	if job != nil {
 		jb = job
 	}
-	res, err := s.client.Exec(ctx, colab.ExecRequest{Session: sessName, Script: req.Script, TimeoutS: req.TimeoutSeconds, QueryTimeout: &qTimeout, Env: req.Env, Stream: &stream}, colab.HooksForJob(jb))
+	res, err := s.client.LoraFetchModels(ctx, colab.LoraFetchModelsRequest{
+		Session:      sessName,
+		ProjectName:  projectName,
+		DriveRoot:    driveRoot,
+		Models:       models,
+		QueryTimeout: s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds(),
+		Stream:       true,
+	}, colab.HooksForJob(jb))
 	if err != nil {
 		return contract.RemoteExecOutput{}, err
 	}
 	return contract.RemoteExecOutput{ExitCode: res.ExitCode, Output: res.Output}, nil
+}
+
+func (s *Service) LoraTrainStart(ctx context.Context, req colab.LoraTrainStartRequest, job *work.Job) (colab.LoraTrainStartResult, error) {
+	if s.client == nil {
+		return colab.LoraTrainStartResult{}, diag.NewFault(contract.ErrWorkerUnavailable, "colab worker unavailable", nil)
+	}
+	sessName, err := s.resolveSessionName(ctx, req.Session)
+	if err != nil {
+		return colab.LoraTrainStartResult{}, err
+	}
+	req.Session = sessName
+	if req.MinFreeVramMiB <= 0 {
+		req.MinFreeVramMiB = s.cfg.Tuning().Compute.Colab.MinFreeVramMib
+	}
+	if req.QueryTimeout <= 0 {
+		req.QueryTimeout = s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds()
+	}
+	var jb colab.JobBridge
+	if job != nil {
+		jb = job
+	}
+	return s.client.LoraTrainStart(ctx, req, colab.HooksForJob(jb))
+}
+
+func (s *Service) LoraTrainSync(ctx context.Context, sessionName, projectName, loraRoot string, tailLines int) (colab.LoraTrainSyncResult, error) {
+	if s.client == nil {
+		return colab.LoraTrainSyncResult{}, diag.NewFault(contract.ErrWorkerUnavailable, "colab worker unavailable", nil)
+	}
+	sessName, err := s.resolveSessionName(ctx, sessionName)
+	if err != nil {
+		return colab.LoraTrainSyncResult{}, err
+	}
+	return s.client.LoraTrainSync(ctx, colab.LoraTrainSyncRequest{
+		Session:      sessName,
+		ProjectName:  projectName,
+		LoraRoot:     loraRoot,
+		TailLines:    tailLines,
+		QueryTimeout: s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds(),
+	})
 }
 
 func (s *Service) UploadChunked(ctx context.Context, req contract.RemoteChunkUploadRequest, job *work.Job) (contract.RemoteChunkUploadOutput, error) {
@@ -395,11 +578,22 @@ func (s *Service) UploadChunked(ctx context.Context, req contract.RemoteChunkUpl
 	if job != nil {
 		jb = job
 	}
-	res, err := s.client.UploadChunked(ctx, colab.UploadChunkedRequest{Session: sessName, LocalPath: req.LocalPath, RemoteTmpPath: req.RemoteTmpPath, PartPrefix: req.PartPrefix, UploadPartBytes: s.cfg.Prefs().Compute.Colab.UploadPartBytes, ExistingParts: req.ExistingParts, SshKeyPath: req.SshKeyPath}, colab.HooksForJob(jb))
+	res, err := s.client.UploadChunked(ctx, colab.UploadChunkedRequest{
+		Session:         sessName,
+		LocalPath:       req.LocalPath,
+		RemoteTmpPath:   req.RemoteTmpPath,
+		PartPrefix:      req.PartPrefix,
+		UploadPartBytes: s.cfg.Tuning().Compute.Colab.UploadPartBytes,
+		ExistingParts:   req.ExistingParts,
+		SshKeyPath:      req.SshKeyPath,
+	}, colab.HooksForJob(jb))
 	if err != nil {
 		return contract.RemoteChunkUploadOutput{}, err
 	}
-	return contract.RemoteChunkUploadOutput{PartPaths: res.PartPaths, UsedSshFallback: res.UsedSshFallback}, nil
+	return contract.RemoteChunkUploadOutput{
+		PartPaths:       res.PartPaths,
+		UsedSshFallback: res.UsedSshFallback,
+	}, nil
 }
 
 func (s *Service) RunCloudVisionBatch(ctx context.Context, req contract.CloudVisionBatchRequest, job *work.Job) (contract.CloudVisionBatchOutput, error) {
@@ -423,10 +617,14 @@ func (s *Service) RunCloudVisionBatch(ctx context.Context, req contract.CloudVis
 		specs[k] = row
 	}
 	vReq := colab.VisionBatchRequest{
-		Session: req.SessionName, Items: items, ModelSpecs: specs,
-		RawThreshold: req.RawThreshold, GeneralThreshold: req.GeneralThreshold,
-		QueryTimeout: s.cfg.Prefs().Compute.Colab.QueryTimeout.Seconds(),
-		WithPalette:  req.WithPalette, OutputMaskDir: req.OutputMaskDir,
+		Session:          req.SessionName,
+		Items:            items,
+		ModelSpecs:       specs,
+		RawThreshold:     req.RawThreshold,
+		GeneralThreshold: req.GeneralThreshold,
+		QueryTimeout:     s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds(),
+		WithPalette:      req.WithPalette,
+		OutputMaskDir:    req.OutputMaskDir,
 	}
 	if req.InputSide > 0 {
 		v := req.InputSide
@@ -441,8 +639,10 @@ func (s *Service) RunCloudVisionBatch(ctx context.Context, req contract.CloudVis
 		vReq.U2NetInputSide = &v
 	}
 	if req.WithPalette {
-		th, cc := req.MaskThreshold, req.ColorCount
-		vReq.Threshold, vReq.ColorCount = &th, &cc
+		th := req.MaskThreshold
+		cc := req.ColorCount
+		vReq.Threshold = &th
+		vReq.ColorCount = &cc
 	}
 	var jb colab.JobBridge
 	if job != nil {
@@ -452,7 +652,10 @@ func (s *Service) RunCloudVisionBatch(ctx context.Context, req contract.CloudVis
 	if err != nil {
 		return contract.CloudVisionBatchOutput{}, err
 	}
-	out := contract.CloudVisionBatchOutput{SessionName: res.Session, Results: map[string]contract.CloudVisionItemResult{}}
+	out := contract.CloudVisionBatchOutput{
+		SessionName: res.Session,
+		Results:     map[string]contract.CloudVisionItemResult{},
+	}
 	for id, rawMap := range res.Results {
 		var item contract.CloudVisionItemResult
 		if b, mErr := json.Marshal(rawMap); mErr == nil {
@@ -462,5 +665,3 @@ func (s *Service) RunCloudVisionBatch(ctx context.Context, req contract.CloudVis
 	}
 	return out, nil
 }
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }

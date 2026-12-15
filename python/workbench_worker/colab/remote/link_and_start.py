@@ -59,9 +59,11 @@ def _format_stager_status(work_dir: pathlib.Path) -> str | None:
         if not isinstance(raw := json.loads(status_path.read_text(encoding="utf-8")), dict):
             return None
         st = cast("dict[object, object]", raw)
-        ready, total = int(cast("int", st.get("bytes_ready", 0))), int(cast("int", st.get("bytes_total", 0)))
+        ready = int(cast("int", st.get("bytes_ready", 0)))
+        total = int(cast("int", st.get("bytes_total", 0)))
         pct = int(ready * 100 / total) if total > 0 else 100
-        gib_r, gib_t = ready / (1024**3), total / (1024**3)
+        gib_r = ready / (1024**3)
+        gib_t = total / (1024**3)
         return (
             f"[stager] state={st.get('state')} profile={st.get('profile')} {gib_r:.2f}/{gib_t:.2f} GiB ({pct}%) "
             f"| hf={st.get('promoted_hf', 0)} drive={st.get('promoted_drive', 0)} cached={st.get('cached_files', 0)}"
@@ -98,11 +100,9 @@ def _ensure_models_and_stager(
             encoding="utf-8",
         )
         os.replace(tmp_t, work_dir / "workbench_tuning.json")
-    stager_py, cfg_json, stager_script = (
-        work_dir / "_nvme_stager.py",
-        work_dir / "_nvme_stager_cfg.json",
-        str(cfg.get("stager_script", "")),
-    )
+    stager_py = work_dir / "_nvme_stager.py"
+    cfg_json = work_dir / "_nvme_stager_cfg.json"
+    stager_script = str(cfg.get("stager_script", ""))
     if _is_stager_active(work_dir / ".nvme_stager.lock"):
         print(_format_stager_status(work_dir) or "[stager] Background NVMe promotion already active.", flush=True)
         return nvme_models_dir
@@ -172,7 +172,8 @@ def main() -> int:
     drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
     comfy_root = pathlib.Path(_as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
     nvme_dir = pathlib.Path(_as_str(cfg["remote_nvme_models"], "remote_nvme_models"))
-    log_path, remote_port = comfy_root.parent / "comfyui.log", _port(cfg["remote_port"])
+    log_path = comfy_root.parent / "comfyui.log"
+    remote_port = _port(cfg["remote_port"])
     startup_timeout_s = float(cast("int | float", cfg.get("startup_timeout_s", 120.0)))
     if not drive_root.exists():
         print(f"Google Drive not mounted at {drive_root} — run colab drivemount first", file=sys.stderr)
@@ -180,7 +181,8 @@ def main() -> int:
     if not (comfy_root / "main.py").exists():
         print(f"ComfyUI not found at {comfy_root} — run setup first", file=sys.stderr)
         return 1
-    local_cfg, drive_cfg = comfy_root / "models/configs", drive_root / "models/configs"
+    local_cfg = comfy_root / "models/configs"
+    drive_cfg = drive_root / "models/configs"
     if local_cfg.is_dir() and not (comfy_root / "models").is_symlink() and not drive_cfg.exists():
         shutil.copytree(local_cfg, drive_cfg)
     link_dir(_ensure_models_and_stager(cfg, drive_root, nvme_dir), comfy_root / "models")

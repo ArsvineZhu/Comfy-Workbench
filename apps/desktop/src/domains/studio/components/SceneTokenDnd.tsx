@@ -1,7 +1,13 @@
 import { useCallback, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
-  DndContext, DragOverlay, PointerSensor, pointerWithin, useDroppable, useSensor, useSensors,
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  pointerWithin,
+  useDroppable,
+  useSensor,
+  useSensors,
   type CollisionDetection,
 } from "@dnd-kit/core";
 import { cn } from "../../../ui";
@@ -39,11 +45,13 @@ export function SceneTokenDndContext({
   readonly onMoveToken: MoveSceneTokenFn;
   readonly children: ReactNode;
 }): React.JSX.Element {
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 }, }));
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const [dragging, setDragging] = useState<DraggableTokenData | null>(null);
   const collisionDetection = useCallback<CollisionDetection>((args) => {
     const hits = pointerWithin(args);
-    const beforeChip = hits.find((hit) => typeof hit.id === "string" && hit.id.startsWith("before:"));
+    const beforeChip = hits.find(
+      (hit) => typeof hit.id === "string" && hit.id.startsWith("before:"),
+    );
     return beforeChip ? [beforeChip] : hits;
   }, []);
 
@@ -60,15 +68,20 @@ export function SceneTokenDndContext({
         const source = active.data.current as DraggableTokenData | undefined;
         const target = over?.data.current as DroppableTokenTargetData | undefined;
         setDragging(null);
-        if (source && target) onMoveToken(source.id, source.list, target.list, target.beforeTokenId);
+        if (source && target)
+          onMoveToken(source.id, source.list, target.list, target.beforeTokenId);
       }}
     >
-      <div ref={scrollerRef} className="studio-scene-scroller">{children}</div>
+      <div ref={scrollerRef} className="studio-scene-scroller">
+        {children}
+      </div>
       {typeof document !== "undefined"
         ? createPortal(
             <DragOverlay dropAnimation={null} className="studio-token-drag-overlay">
               {dragging ? (
-                <span className="studio-token-drag-ghost" aria-hidden="true">{dragging.label}</span>
+                <span className="studio-token-drag-ghost" aria-hidden="true">
+                  {dragging.label}
+                </span>
               ) : null}
             </DragOverlay>,
             document.body,
@@ -93,7 +106,11 @@ export function SceneTokenDropZone({
   });
 
   return (
-    <div ref={setNodeRef} data-token-drop-over={isOver || undefined} className={cn("studio-drop-zone", className)}>
+    <div
+      ref={setNodeRef}
+      data-token-drop-over={isOver || undefined}
+      className={cn("studio-drop-zone", className)}
+    >
       {children}
     </div>
   );

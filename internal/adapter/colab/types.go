@@ -31,7 +31,11 @@ func HooksForJob(job JobBridge) *external.WorkerHooks {
 	if job == nil {
 		return nil
 	}
-	return &external.WorkerHooks{OnProgress: job.Progress, OnOutput: job.Output, OnPrompt: job.AwaitInput}
+	return &external.WorkerHooks{
+		OnProgress: job.Progress,
+		OnOutput:   job.Output,
+		OnPrompt:   job.AwaitInput,
+	}
 }
 
 type AuthStatusResult struct {
@@ -40,14 +44,17 @@ type AuthStatusResult struct {
 	CredentialsPath string `json:"credentialsPath,omitempty"`
 	Error           string `json:"error,omitempty"`
 }
+
 type AuthStartResult struct {
 	FlowID  string `json:"flowId"`
 	AuthURL string `json:"authUrl"`
 }
+
 type AuthCompleteRequest struct {
 	FlowID string `json:"flowId"`
 	Code   string `json:"code"`
 }
+
 type SessionInfo struct {
 	Name      string `json:"name"`
 	Endpoint  string `json:"endpoint"`
@@ -56,9 +63,11 @@ type SessionInfo struct {
 	Variant   string `json:"variant"`
 	IsTracked bool   `json:"isTracked"`
 }
+
 type ListSessionsRequest struct {
 	QueryTimeout float64 `json:"queryTimeout"`
 }
+
 type CreateSessionRequest struct {
 	Session       string  `json:"session"`
 	AssignTimeout float64 `json:"assignTimeout"`
@@ -66,6 +75,7 @@ type CreateSessionRequest struct {
 	GPU           string  `json:"gpu,omitempty"`
 	Retries       *int    `json:"retries,omitempty"`
 }
+
 type StopSessionRequest struct {
 	Session        string  `json:"session,omitempty"`
 	Endpoint       string  `json:"endpoint,omitempty"`
@@ -73,17 +83,20 @@ type StopSessionRequest struct {
 	VerifyTimeoutS float64 `json:"verifyTimeoutS"`
 	QueryTimeout   float64 `json:"queryTimeout"`
 }
+
 type UsageResult struct {
 	Balance           float64 `json:"balance"`
 	RateHourly        float64 `json:"rateHourly"`
 	ActiveAssignments int     `json:"activeAssignments"`
 }
+
 type DriveRequest struct {
 	Session        string   `json:"session"`
 	DriveRoot      string   `json:"driveRoot"`
 	QueryTimeout   float64  `json:"queryTimeout"`
 	PromptTimeoutS *float64 `json:"promptTimeoutS,omitempty"`
 }
+
 type ExecRequest struct {
 	Session      string            `json:"session"`
 	Script       string            `json:"script"`
@@ -93,10 +106,110 @@ type ExecRequest struct {
 	MaxRetries   *int              `json:"maxRetries,omitempty"`
 	Stream       *bool             `json:"stream,omitempty"`
 }
+
 type ExecResult struct {
 	ExitCode int    `json:"exitCode"`
 	Output   string `json:"output"`
 }
+
+type StageModelsRequest struct {
+	Session           string               `json:"session"`
+	Profile           string               `json:"profile"`
+	IncludeDriveLoras bool                 `json:"includeDriveLoras"`
+	DriveRoot         string               `json:"driveRoot"`
+	Models            []contract.ModelSpec `json:"models"`
+	RemotePort        int                  `json:"remotePort,omitempty"`
+	QueryTimeout      float64              `json:"queryTimeout"`
+	Stream            bool                 `json:"stream"`
+	ForceSetup        bool                 `json:"forceSetup,omitempty"`
+	Tuning            map[string]any       `json:"tuning,omitempty"`
+}
+
+type StageModelsResult struct {
+	ExitCode     int    `json:"exitCode"`
+	Output       string `json:"output"`
+	StageProfile string `json:"stageProfile"`
+}
+
+type SyncShareURLRequest struct {
+	Session      string  `json:"session"`
+	ShareURL     string  `json:"shareUrl"`
+	DriveRoot    string  `json:"driveRoot"`
+	DestSubdir   string  `json:"destSubdir,omitempty"`
+	QueryTimeout float64 `json:"queryTimeout"`
+	Stream       bool    `json:"stream"`
+}
+
+type LoraReadinessRequest struct {
+	Session      string  `json:"session"`
+	ProjectName  string  `json:"projectName"`
+	BaseModel    string  `json:"baseModel"`
+	DriveRoot    string  `json:"driveRoot"`
+	LoraRoot     string  `json:"loraRoot"`
+	QueryTimeout float64 `json:"queryTimeout"`
+}
+
+type LoraReadinessResult struct {
+	VenvReady         bool     `json:"venvReady"`
+	SdScriptsReady    bool     `json:"sdScriptsReady"`
+	BaseModelReady    bool     `json:"baseModelReady"`
+	GpuName           string   `json:"gpuName"`
+	VramFreeMiB       int      `json:"vramFreeMib"`
+	VramTotalMiB      int      `json:"vramTotalMib"`
+	TrainRunning      bool     `json:"trainRunning"`
+	TrainPID          *int     `json:"trainPid"`
+	RemoteCheckpoints []string `json:"remoteCheckpoints"`
+}
+
+type LoraFetchModelsRequest struct {
+	Session              string  `json:"session"`
+	ProjectName          string  `json:"projectName"`
+	DriveRoot            string  `json:"driveRoot"`
+	Models               []any   `json:"models"`
+	VerifyExistingSHA256 bool    `json:"verifyExistingSha256,omitempty"`
+	QueryTimeout         float64 `json:"queryTimeout"`
+	Stream               bool    `json:"stream"`
+}
+
+type LoraTrainStartRequest struct {
+	Session        string   `json:"session"`
+	ProjectName    string   `json:"projectName"`
+	BaseModel      string   `json:"baseModel"`
+	ModelURL       string   `json:"modelUrl,omitempty"`
+	ModelSHA256    string   `json:"modelSha256,omitempty"`
+	ArchivePath    string   `json:"archivePath"`
+	PartPaths      []string `json:"partPaths,omitempty"`
+	DriveRoot      string   `json:"driveRoot"`
+	LoraRoot       string   `json:"loraRoot"`
+	Resume         bool     `json:"resume"`
+	MinFreeVramMiB int      `json:"minFreeVramMib"`
+	QueryTimeout   float64  `json:"queryTimeout"`
+	Stream         bool     `json:"stream"`
+}
+
+type LoraTrainStartResult struct {
+	ExitCode int    `json:"exitCode"`
+	Output   string `json:"output"`
+	TrainPID *int   `json:"trainPid,omitempty"`
+}
+
+type LoraTrainSyncRequest struct {
+	Session      string  `json:"session"`
+	ProjectName  string  `json:"projectName"`
+	LoraRoot     string  `json:"loraRoot"`
+	TailLines    int     `json:"tailLines"`
+	QueryTimeout float64 `json:"queryTimeout"`
+}
+
+type LoraTrainSyncResult struct {
+	ProjectName       string   `json:"projectName"`
+	TrainRunning      bool     `json:"trainRunning"`
+	TrainPID          *int     `json:"trainPid,omitempty"`
+	ExitCode          *int     `json:"exitCode,omitempty"`
+	RemoteCheckpoints []string `json:"remoteCheckpoints"`
+	TailLog           string   `json:"tailLog,omitempty"`
+}
+
 type UploadChunkedRequest struct {
 	Session         string   `json:"session"`
 	LocalPath       string   `json:"localPath"`
@@ -107,15 +220,18 @@ type UploadChunkedRequest struct {
 	ExistingParts   any      `json:"existingParts,omitempty"`
 	SshKeyPath      string   `json:"sshKeyPath,omitempty"`
 }
+
 type UploadChunkedResult struct {
 	PartPaths       []string `json:"partPaths"`
 	UsedSshFallback bool     `json:"usedSshFallback"`
 }
+
 type KernelInfo struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	ExecutionState string `json:"executionState"`
 }
+
 type StartBgKernelRequest struct {
 	Session       string            `json:"session"`
 	Code          string            `json:"code"`
@@ -123,14 +239,17 @@ type StartBgKernelRequest struct {
 	Env           map[string]string `json:"env,omitempty"`
 	ReadyTimeoutS float64           `json:"readyTimeoutS"`
 }
+
 type StartBgKernelResult struct {
 	KernelID string `json:"kernelId"`
 	Output   string `json:"output"`
 }
+
 type VisionBatchItem struct {
 	ID        string `json:"id"`
 	ImagePath string `json:"imagePath"`
 }
+
 type VisionBatchRequest struct {
 	Session          string            `json:"session,omitempty"`
 	Items            []VisionBatchItem `json:"items"`
@@ -148,10 +267,12 @@ type VisionBatchRequest struct {
 	UseSubjectMask   *bool             `json:"useSubjectMask,omitempty"`
 	OutputMaskDir    string            `json:"outputMaskDir,omitempty"`
 }
+
 type VisionBatchResult struct {
 	Session string                    `json:"session"`
 	Results map[string]map[string]any `json:"results"`
 }
+
 type ClearSSHRequest struct {
 	Session      string  `json:"session"`
 	QueryTimeout float64 `json:"queryTimeout"`

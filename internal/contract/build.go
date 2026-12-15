@@ -26,9 +26,10 @@ type HostStatus struct {
 type MediaVariant string
 
 const (
-	MediaBlob  MediaVariant = "blob"
-	MediaThumb MediaVariant = "thumb"
-	MediaMask  MediaVariant = "mask"
+	MediaBlob    MediaVariant = "blob"
+	MediaThumb   MediaVariant = "thumb"
+	MediaMask    MediaVariant = "mask"
+	MediaPreview MediaVariant = "preview"
 )
 
 type FileDialogFilter struct {

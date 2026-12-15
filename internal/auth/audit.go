@@ -12,15 +12,18 @@ func (s *Service) RecordRedaction(ctx context.Context, caller Caller, via, op st
 		_ = s.recordTokenAudit(ctx, caller.Token().ID, via, op, res, contract.DecisionRedacted, false)
 	}
 }
+
 func (s *Service) ListAudit(ctx context.Context, tokenID string, limit int) ([]contract.AuditEntry, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
 	out := make([]contract.AuditEntry, 0)
 	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		query, args := `SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at FROM agent_audit_log ORDER BY id DESC LIMIT ?`, []any{limit}
+		query := `SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at FROM agent_audit_log ORDER BY id DESC LIMIT ?`
+		args := []any{limit}
 		if tokenID != "" {
-			query, args = `SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at FROM agent_audit_log WHERE token_id = ? ORDER BY id DESC LIMIT ?`, []any{tokenID, limit}
+			query = `SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at FROM agent_audit_log WHERE token_id = ? ORDER BY id DESC LIMIT ?`
+			args = []any{tokenID, limit}
 		}
 		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -37,7 +40,8 @@ func (s *Service) ListAudit(ctx context.Context, tokenID string, limit int) ([]c
 			if rk.Valid && rid.Valid {
 				e.Resource = &contract.ResourceRef{Kind: contract.ResourceKind(rk.String), ID: rid.String}
 			}
-			e.Decision, e.CreatedAt = contract.AuditDecision(decStr), parseTS(createdStr)
+			e.Decision = contract.AuditDecision(decStr)
+			e.CreatedAt = parseTS(createdStr)
 			out = append(out, e)
 		}
 		return rows.Err()

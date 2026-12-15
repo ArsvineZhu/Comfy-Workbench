@@ -139,10 +139,8 @@ def _run_bootstrap(rt: LaunchRuntime, args: Sequence[str]) -> int:
 
 
 def _run_desktop_dev(rt: LaunchRuntime) -> int:
-    pnpm, desktop_dir = (
-        _require_cmd(rt, "pnpm", "pnpm is required to launch the desktop frontend in dev mode."),
-        str(rt.root / "apps" / "desktop"),
-    )
+    pnpm = _require_cmd(rt, "pnpm", "pnpm is required to launch the desktop frontend in dev mode.")
+    desktop_dir = str(rt.root / "apps" / "desktop")
     if (rt.root / "cmd" / "desktop").is_dir() and rt.which("go"):
         if (code := rt.run([pnpm, "--dir", desktop_dir, "run", "build"], rt.root, None)) != 0:
             return code
@@ -179,7 +177,9 @@ def main(argv: Sequence[str], runtime: LaunchRuntime | None = None) -> int:
     if not argv or argv[0].lower() in HELP_FLAGS:
         print(USAGE["root"], end="")
         return 0
-    mode, rest, rt = argv[0], argv[1:], runtime or default_runtime()
+    mode = argv[0]
+    rest = argv[1:]
+    rt = runtime or default_runtime()
     try:
         if mode == "bootstrap":
             return _run_bootstrap(rt, rest)

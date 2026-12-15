@@ -1,11 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type { HostStatus } from "@comfy-workbench/protocol";
-import { DEFAULT_APPEARANCE, extractAppearance, useAppearanceDocumentSync } from "@/infra/appearance";
-import { I18nProvider, type Locale } from "@/infra/i18n";
+import {
+  DEFAULT_APPEARANCE,
+  extractAppearance,
+  useAppearanceDocumentSync,
+} from "@/infra/appearance";
+import { I18nProvider, translateMessage, type Locale } from "@/infra/i18n";
 import { getBootStatus } from "@/infra/ipc";
 import { WorkspaceNavigationProvider, type WorkspaceTab } from "@/infra/navigation";
 import { createWorkbenchQueryClient, useOpQuery, WorkbenchEventSync } from "@/infra/query";
+import { initializeScrollbars } from "@/infra/scrollbars";
 import { SafetyShieldProvider, TooltipProvider } from "@/ui";
 import { AppShell } from "./AppShell";
 import { BootFailureScreen } from "./BootFailureScreen";
@@ -38,14 +43,18 @@ function WorkbenchRoot({ initialTab }: { initialTab?: WorkspaceTab }) {
     [configQuery.data, isReady],
   );
   useAppearanceDocumentSync(appearance);
+  const activeLocale = localeOverride ?? appearance.locale;
 
   return (
-    <I18nProvider locale={localeOverride ?? appearance.locale} setLocale={setLocaleOverride}>
+    <I18nProvider locale={activeLocale} setLocale={setLocaleOverride}>
       <SafetyShieldProvider initialPolicy="blur">
         <TooltipProvider>
           {isBootLoading ? (
-            <div data-testid="boot-loading" className="flex h-dvh w-full items-center justify-center bg-[var(--bg-app)] text-xs text-[var(--fg-muted)]">
-              Comfy Workbench
+            <div
+              data-testid="boot-loading"
+              className="flex h-dvh w-full items-center justify-center bg-[var(--bg-app)] text-xs text-[var(--fg-muted)]"
+            >
+              {translateMessage(activeLocale, "status.connecting")}
             </div>
           ) : bootStatus.kind === "failed" || bootError ? (
             <BootFailureScreen
@@ -66,8 +75,15 @@ function WorkbenchRoot({ initialTab }: { initialTab?: WorkspaceTab }) {
   );
 }
 
-export function App({ queryClient, initialTab }: { readonly queryClient?: QueryClient; readonly initialTab?: WorkspaceTab }) {
+export function App({
+  queryClient,
+  initialTab,
+}: {
+  readonly queryClient?: QueryClient;
+  readonly initialTab?: WorkspaceTab;
+}) {
   const [internalClient] = useState<QueryClient>(() => createWorkbenchQueryClient());
+  useEffect(() => initializeScrollbars(), []);
   return (
     <QueryClientProvider client={queryClient ?? internalClient}>
       <WorkbenchRoot initialTab={initialTab} />

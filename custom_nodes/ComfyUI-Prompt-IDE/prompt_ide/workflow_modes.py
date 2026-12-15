@@ -99,24 +99,25 @@ def _load_spec() -> _WorkflowModesSpec:
         for it in raw_pf
         if is_json_dict(it)
     ]
-    mc, sc, pfc = (
-        _expect_str(raw, "modeClass"),
-        _expect_str(raw, "switchClass"),
-        _expect_str(raw, "primitiveFloatClass"),
-    )
-    sni, doc = _expect_str_tuple(raw, "sharedNumberInputs"), frozenset(_expect_str_tuple(raw, "defaultOutputClasses"))
+    mc = _expect_str(raw, "modeClass")
+    sc = _expect_str(raw, "switchClass")
+    pfc = _expect_str(raw, "primitiveFloatClass")
+    sni = _expect_str_tuple(raw, "sharedNumberInputs")
+    doc = frozenset(_expect_str_tuple(raw, "defaultOutputClasses"))
     bs = frozenset(r.slot for r in out_rules if r.kind == "bool")
     return _WorkflowModesSpec(mc, sc, pfc, sni, tuple(in_rules), tuple(out_rules), bs, tuple(pf_rules), doc)
 
 
 _SPEC = _load_spec()
-MODE_CLASS, SHARED_NUMBERS = _SPEC.mode_class, _SPEC.shared_number_inputs
+MODE_CLASS = _SPEC.mode_class
+SHARED_NUMBERS = _SPEC.shared_number_inputs
 
 
 class WorkflowModeError(ValueError):
     def __init__(self, code: str, field: str, detail: str) -> None:
         super().__init__(f"{code}: {field}: {detail}")
-        self.code, self.field = code, field
+        self.code = code
+        self.field = field
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,8 @@ def _eval_output_expr(
     if op == "and_nonzero":
         return bool(parsed[_expect_str(expr, "flag")]) and parsed[_expect_str(expr, "number")] != 0
     if op == "gt":
-        num, th = parsed[_expect_str(expr, "input")], expr.get("value")
+        num = parsed[_expect_str(expr, "input")]
+        th = expr.get("value")
         if not isinstance(num, float) or not isinstance(th, int | float):
             raise ValueError("Invalid gt expression in workflow_modes.json")
         return num > float(th)
@@ -205,14 +207,15 @@ def compute_modes(inputs: Mapping[str, object]) -> ModeValues:
     c: dict[str, bool | float] = {}
     for out_r in _SPEC.outputs:
         c[out_r.name] = _eval_output_expr(out_r.expr, parsed, c)
-    b0, b1, b2, b3, b4 = (
-        bool(c["use_scene"]),
-        bool(c["use_estimated_pose"]),
-        bool(c["use_controlnet"]),
-        bool(c["use_ipadapter"]),
-        bool(c["use_lower_erase"]),
-    )
-    b5, b6, b7, b8 = bool(c["use_mask_erase"]), bool(c["use_wash"]), bool(c["use_upscale"]), bool(c["use_face"])
+    b0 = bool(c["use_scene"])
+    b1 = bool(c["use_estimated_pose"])
+    b2 = bool(c["use_controlnet"])
+    b3 = bool(c["use_ipadapter"])
+    b4 = bool(c["use_lower_erase"])
+    b5 = bool(c["use_mask_erase"])
+    b6 = bool(c["use_wash"])
+    b7 = bool(c["use_upscale"])
+    b8 = bool(c["use_face"])
     return ModeValues(b0, b1, b2, b3, b4, b5, b6, b7, b8, float(c["main_denoise"]))
 
 
@@ -229,7 +232,8 @@ def _node_inputs(node: Mapping[str, object]) -> JsonObject:
 
 
 def ancestors(prompt: Mapping[str, JsonObject], roots: Iterable[str]) -> set[str]:
-    result, pending = set[str](), list(roots)
+    result = set[str]()
+    pending = list(roots)
     while pending:
         nid = pending.pop()
         if nid not in result and nid in prompt:
@@ -253,7 +257,8 @@ def _evaluate_mode_outputs(prompt: PromptNodeMap, mode_id: str) -> tuple[tuple[b
 def _resolve_switch_branches(
     prompt: PromptNodeMap, mode_id: str, outputs: tuple[bool | float, ...], cand_roots: set[str]
 ) -> dict[str, bool]:
-    controlled, resolved_sw = dict[str, int](), dict[str, bool]()
+    controlled = dict[str, int]()
+    resolved_sw = dict[str, bool]()
     for nid, n in prompt.items():
         if n.get("class_type") == _SPEC.switch_class:
             sw = _node_inputs(n).get("switch")
@@ -266,7 +271,8 @@ def _resolve_switch_branches(
             raise invalid(f"{nid}.switch", "开关需要生成模式的 BOOLEAN 输出")
         resolved_sw[nid] = bool(outputs[slot])
     for nid, active in resolved_sw.items():
-        ins, sel = _node_inputs(prompt[nid]), "on_true" if active else "on_false"
+        ins = _node_inputs(prompt[nid])
+        sel = "on_true" if active else "on_false"
         if not (se := link(ins.get(sel))) or se[0] not in prompt:
             raise WorkflowModeError("WORKFLOW_MODE_INPUT_MISSING", f"{nid}.{sel}", "选中的分支未连接")
         cand_roots.update(e[0] for b in ("on_true", "on_false") if (e := link(ins.get(b))))
@@ -337,7 +343,8 @@ def normalize_production_prompt(
         return prompt
     if len(mode_ids) != 1:
         raise WorkflowModeError("WORKFLOW_MODES_AMBIGUOUS", "modes", "当前工作流包含多个生成模式节点")
-    nodes_mod, mode_id = importlib.import_module("nodes"), mode_ids[0]
+    nodes_mod = importlib.import_module("nodes")
+    mode_id = mode_ids[0]
     outputs, cand_roots = _evaluate_mode_outputs(prompt, mode_id)
     resolved_sw = _resolve_switch_branches(prompt, mode_id, outputs, cand_roots)
     norm, cands = _fold_mode_outputs(prompt, mode_id, outputs, resolved_sw, cand_roots)

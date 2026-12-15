@@ -45,14 +45,23 @@ func wireFoundation(rt *Runtime) {
 		if err != nil {
 			return nil, err
 		}
-		return &catalog.MediaStream{Reader: rc2, MimeType: mimeType, Area: contract.AreaAssets, Sensitivity: contract.SensSafeImage}, nil
+		return &catalog.MediaStream{
+			Reader:      rc2,
+			MimeType:    mimeType,
+			Area:        contract.AreaAssets,
+			Sensitivity: contract.SensSafeImage,
+		}, nil
 	}
 	for _, variant := range []contract.MediaVariant{contract.MediaBlob, contract.MediaThumb, contract.MediaMask} {
 		rt.Catalog.RegisterMediaReader(variant, blobReader)
 	}
+	rt.Catalog.RegisterMediaReader(contract.MediaPreview, func(_ context.Context, _ contract.MediaVariant, token string) (*catalog.MediaStream, error) {
+		return nil, diag.NewFault(contract.ErrNotFound, "ephemeral preview not found", map[string]any{"token": token})
+	})
 	rt.Auth.RegisterSnapshotter(contract.ResAsset, &blobAssetSnapshotter{blobs: rt.Blobs})
 	rt.Work.RegisterJob(work.JobKind{
-		Name: "worker.rpc", Domain: contract.DomainLocalGPU,
+		Name:   "worker.rpc",
+		Domain: contract.DomainLocalGPU,
 		Run: func(ctx context.Context, j *work.Job) (any, error) {
 			var payload WorkerRPCPayload
 			if err := j.Payload(&payload); err != nil {
@@ -78,7 +87,12 @@ func wireFoundation(rt *Runtime) {
 			}
 			defer func() { _ = wc.Close() }()
 			var result any
-			if err := wc.Call(callCtx, payload.Method, payload.Params, &result, &external.WorkerHooks{OnProgress: j.Progress, OnOutput: j.Output, OnPrompt: j.AwaitInput}); err != nil {
+			hooks := &external.WorkerHooks{
+				OnProgress: j.Progress,
+				OnOutput:   j.Output,
+				OnPrompt:   j.AwaitInput,
+			}
+			if err := wc.Call(callCtx, payload.Method, payload.Params, &result, hooks); err != nil {
 				return nil, err
 			}
 			return map[string]any{"jobId": string(j.ID()), "result": result}, nil
@@ -103,9 +117,11 @@ func (b *blobAssetSnapshotter) Revision(_ context.Context, id string) (string, e
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16], nil
 }
+
 func (b *blobAssetSnapshotter) Snapshot(_ context.Context, id string) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"id": id, "exists": b.blobs != nil && b.blobs.Exists(id)})
 }
+
 func (b *blobAssetSnapshotter) Restore(_ context.Context, id string, snapshot json.RawMessage) error {
 	var state struct {
 		Exists bool `json:"exists"`
@@ -118,6 +134,7 @@ func (b *blobAssetSnapshotter) Restore(_ context.Context, id string, snapshot js
 	}
 	return nil
 }
+
 func (h *Host) StartStdioTunnel(ctx context.Context, port int, cmdPath string, args []string) (int, io.Closer, error) {
 	ln, boundPort, err := external.ListenLoopback(port)
 	if err != nil {
@@ -136,7 +153,12 @@ func (h *Host) StartStdioTunnel(ctx context.Context, port int, cmdPath string, a
 			wg.Add(1)
 			go func(client net.Conn) {
 				defer wg.Done()
-				proc, err := external.StartProc(tunCtx, external.ProcSpec{Path: cmdPath, Args: args, StdinPipe: true, StdoutPipe: true})
+				proc, err := external.StartProc(tunCtx, external.ProcSpec{
+					Path:       cmdPath,
+					Args:       args,
+					StdinPipe:  true,
+					StdoutPipe: true,
+				})
 				if err != nil {
 					_ = client.Close()
 					return
@@ -144,7 +166,10 @@ func (h *Host) StartStdioTunnel(ctx context.Context, port int, cmdPath string, a
 				if h.Stream() != nil {
 					h.Stream().Info(tunCtx, "tunnel.proc.started", map[string]any{"pid": proc.PID()})
 				}
-				remote := external.NewStdioConn(proc.Stdout(), proc.Stdin(), func() error { proc.Kill(); return proc.Wait() })
+				remote := external.NewStdioConn(proc.Stdout(), proc.Stdin(), func() error {
+					proc.Kill()
+					return proc.Wait()
+				})
 				var copyWG sync.WaitGroup
 				done := make(chan struct{}, 2)
 				pump := func(dst io.Writer, src io.Reader) {

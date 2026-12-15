@@ -72,7 +72,8 @@ def _apply_sss_edge(
 def _parametric_grade_lch(
     luma: torch.Tensor, chroma: torch.Tensor, hue_deg: torch.Tensor, skin_alpha: torch.Tensor, p: SkinGradeParams
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    pl, span = float(p.protect_l), max(8.0, 82.0 - float(p.protect_l))
+    pl = float(p.protect_l)
+    span = max(8.0, 82.0 - float(p.protect_l))
     ix = [pl + span * frac for frac in (0.18, 0.36, 0.56, 0.78)]
     kx = [0.0, pl, *ix, 82.0, 100.0]
     mid_y = [
@@ -92,7 +93,8 @@ def _parametric_grade_lch(
     t_hue: float | torch.Tensor = (
         34.5 if p.tone_preset == "coral_sss" else 38.5 + 4.5 * c.smoothstep((luma - 55.0) / 14.0)
     )
-    sw, shortest = float(p.shadow_warmth), ((t_hue - hue_deg + 180.0) % 360.0) - 180.0
+    sw = float(p.shadow_warmth)
+    shortest = ((t_hue - hue_deg + 180.0) % 360.0) - 180.0
     w_delta = sw * s_band * shortest.clamp(-32.0, 12.0) if sw >= 0.0 else sw * s_band * 18.0
     e_shift = -4.5 if p.tone_preset == "coral_sss" else 2.5
     c_out = chroma * torch.exp(float(p.shadow_chroma) * 0.58 * s_band * cc)
@@ -112,39 +114,46 @@ def _parametric_grade_lch(
 def _reference_anchors(
     src_lab: torch.Tensor, src_mask: torch.Tensor, ref_lab: torch.Tensor, ref_mask: torch.Tensor, protect_l: float
 ) -> tuple[list[float], list[float], list[float], list[float]] | None:
-    s_sel, r_sel = (
-        (src_mask > 0.35) & (src_lab[..., 0] > protect_l + 2.0),
-        (ref_mask > 0.35) & (ref_lab[..., 0] > protect_l + 2.0),
-    )
+    s_sel = (src_mask > 0.35) & (src_lab[..., 0] > protect_l + 2.0)
+    r_sel = (ref_mask > 0.35) & (ref_lab[..., 0] > protect_l + 2.0)
     if (
         int(s_sel.sum().item()) < 128
         or (r_cnt := int(r_sel.sum().item())) < 128
         or (r_cnt / max(1, ref_mask.numel())) < 0.03
     ):
         return None
-    s_l, s_a, s_b = src_lab[..., 0][s_sel], src_lab[..., 1][s_sel], src_lab[..., 2][s_sel]
-    r_l, r_a, r_b = ref_lab[..., 0][r_sel], ref_lab[..., 1][r_sel], ref_lab[..., 2][r_sel]
+    s_l = src_lab[..., 0][s_sel]
+    s_a = src_lab[..., 1][s_sel]
+    s_b = src_lab[..., 2][s_sel]
+    r_l = ref_lab[..., 0][r_sel]
+    r_a = ref_lab[..., 1][r_sel]
+    r_b = ref_lab[..., 2][r_sel]
     if float(torch.median(r_l).item()) < 65.0:
         return None
-    (s_qs, s_edges), (r_qs, r_edges) = c.compute_luma_quantiles(s_l), c.compute_luma_quantiles(r_l)
-    sx, ry, cgains, dhues = list[float](), list[float](), list[float](), list[float]()
+    (s_qs, s_edges) = c.compute_luma_quantiles(s_l)
+    (r_qs, r_edges) = c.compute_luma_quantiles(r_l)
+    sx = list[float]()
+    ry = list[float]()
+    cgains = list[float]()
+    dhues = list[float]()
     for i in range(5):
-        sm, rm = (s_l >= s_edges[i]) & (s_l <= s_edges[i + 1]), (r_l >= r_edges[i]) & (r_l <= r_edges[i + 1])
+        sm = (s_l >= s_edges[i]) & (s_l <= s_edges[i + 1])
+        rm = (r_l >= r_edges[i]) & (r_l <= r_edges[i + 1])
         if int(sm.sum().item()) < 8 or int(rm.sum().item()) < 8:
             continue
-        sl_m, rl_m = max(protect_l + 0.5, min(98.5, s_qs[i])), max(protect_l + 0.5, min(98.5, r_qs[i]))
+        sl_m = max(protect_l + 0.5, min(98.5, s_qs[i]))
+        rl_m = max(protect_l + 0.5, min(98.5, r_qs[i]))
         if sx and sl_m <= sx[-1] + 0.75:
             continue
-        sma, smb, rma, rmb = (
-            float(s_a[sm].mean().item()),
-            float(s_b[sm].mean().item()),
-            float(r_a[rm].mean().item()),
-            float(r_b[rm].mean().item()),
-        )
+        sma = float(s_a[sm].mean().item())
+        smb = float(s_b[sm].mean().item())
+        rma = float(r_a[rm].mean().item())
+        rmb = float(r_b[rm].mean().item())
         if (sc := math.hypot(sma, smb)) < 1e-3:
             continue
         rc = math.hypot(rma, rmb)
-        sh, rh = math.degrees(math.atan2(smb, sma)) % 360.0, math.degrees(math.atan2(rmb, rma)) % 360.0
+        sh = math.degrees(math.atan2(smb, sma)) % 360.0
+        rh = math.degrees(math.atan2(rmb, rma)) % 360.0
         sx.append(sl_m)
         ry.append(rl_m)
         cgains.append(max(-0.8, min(0.9, math.log(max(rc, 1e-3) / sc))))
@@ -174,14 +183,20 @@ def grade_skin_rgb(
     cfg = params or SkinGradeParams()
     if (s := max(0.0, min(1.0, float(cfg.strength)))) == 0.0:
         return rgb_hwc, torch.zeros(rgb_hwc.shape[:2], dtype=torch.float32, device=rgb_hwc.device)
-    pl, lin_orig = float(cfg.protect_l), c.srgb_to_linear(rgb_hwc.to(torch.float32))
+    pl = float(cfg.protect_l)
+    lin_orig = c.srgb_to_linear(rgb_hwc.to(torch.float32))
     lab = c.linear_rgb_to_lab(lin_orig)
-    luma, ch_a, ch_b = lab[..., 0], lab[..., 1], lab[..., 2]
-    chroma, hue_deg = torch.hypot(ch_a, ch_b), torch.remainder(torch.rad2deg(torch.atan2(ch_b, ch_a)), 360.0)
+    luma = lab[..., 0]
+    ch_a = lab[..., 1]
+    ch_b = lab[..., 2]
+    chroma = torch.hypot(ch_a, ch_b)
+    hue_deg = torch.remainder(torch.rad2deg(torch.atan2(ch_b, ch_a)), 360.0)
     skin_m = compute_auto_skin_mask(rgb_hwc, lab, parser_backend=cfg.parser_backend)
     line_m = compute_line_protection_mask(luma, protect_l=pl, line_protect=cfg.line_protect)
     alpha = (skin_m * (1.0 - line_m) * s).clamp(0.0, 1.0)
-    sf, hr, sh = float(cfg.shadow_floor), float(cfg.highlight_rolloff), float(cfg.sun_halation)
+    sf = float(cfg.shadow_floor)
+    hr = float(cfg.highlight_rolloff)
+    sh = float(cfg.sun_halation)
     prof = load_color_profile(cfg.calibration_profile) if cfg.calibration_profile != "none" else None
     r_prof = resolve_profile_target(lab, skin_m, prof, protect_l=pl, lighting_mode=cfg.lighting_mode) if prof else None
     blended = lin_orig
@@ -203,11 +218,9 @@ def grade_skin_rgb(
             p_l, p_c, p_h = _apply_sss_edge(
                 luma, pl_c, chroma, pc_c, ph_c, skin_m, protect_l=pl, sss_edge=float(cfg.sss_edge), edge_hue_shift=es
             )
-            sf, hr, sh = (
-                _scale_knob(cfg.shadow_floor, 0.30, r_prof.shadow_floor),
-                _scale_knob(cfg.highlight_rolloff, 0.25, r_prof.highlight_rolloff),
-                _scale_knob(cfg.sun_halation, 0.35, r_prof.sun_halation),
-            )
+            sf = _scale_knob(cfg.shadow_floor, 0.30, r_prof.shadow_floor)
+            hr = _scale_knob(cfg.highlight_rolloff, 0.25, r_prof.highlight_rolloff)
+            sh = _scale_knob(cfg.sun_halation, 0.35, r_prof.sun_halation)
         else:
             p_l, p_c, p_h = _parametric_grade_lch(luma, chroma, hue_deg, skin_m, cfg)
         if reference_hwc is not None and (rb := max(0.0, min(1.0, float(cfg.reference_match)))) > 0.0:
@@ -234,9 +247,11 @@ def grade_skin_rgb(
                     conf_lo=2.0,
                     conf_span=6.0,
                 )
-                p_l, p_c = p_l * (1.0 - rb) + rl * rb, p_c * (1.0 - rb) + rc_t * rb
+                p_l = p_l * (1.0 - rb) + rl * rb
+                p_c = p_c * (1.0 - rb) + rc_t * rb
                 p_h = p_h + rb * (((rh_t - p_h + 180.0) % 360.0) - 180.0)
-        h_rad, mix = torch.deg2rad(p_h), alpha.unsqueeze(-1)
+        h_rad = torch.deg2rad(p_h)
+        mix = alpha.unsqueeze(-1)
         lin_g, _ = c.compress_chroma_to_linear_srgb(
             torch.stack((p_l, p_c * torch.cos(h_rad), p_c * torch.sin(h_rad)), dim=-1)
         )
@@ -350,7 +365,8 @@ class PromptIDESkinLightingGrade:
             calibration_profile,
             lighting_mode,
         )
-        out_f, mask_f = list[torch.Tensor](), list[torch.Tensor]()
+        out_f = list[torch.Tensor]()
+        mask_f = list[torch.Tensor]()
         for idx in range(batch):
             ref_rgb = (
                 eff_ref[min(idx, eff_ref.shape[0] - 1), ..., :3]

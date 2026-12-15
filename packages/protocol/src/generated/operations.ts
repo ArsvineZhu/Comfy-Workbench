@@ -1260,6 +1260,10 @@ export interface VisionAnalyzeOutput {
   readonly palettes: readonly (AssetPalette)[];
   readonly hasMask: boolean;
   readonly maskSha256?: string;
+  readonly safety: SafetyView;
+  readonly watermarkCandidates?: readonly (WatermarkRect)[];
+  readonly characterColors?: readonly (CharacterColor)[];
+  readonly skippedSteps?: readonly (string)[];
 }
 
 export interface VisionCharacterColorsInput {
@@ -1314,7 +1318,7 @@ export interface VisionNsfwScanOutput {
 
 export interface VisionNsfwOverrideInput {
   readonly sha256: string;
-  readonly level: Contracts.SafetyLevel;
+  readonly level?: Contracts.SafetyLevel;
   readonly note?: string;
 }
 
@@ -1403,8 +1407,12 @@ export interface ControlField {
   readonly nodeId: string;
   readonly nodeTitle: string;
   readonly inputName: string;
+  readonly label?: string;
+  readonly labelEn?: string;
   readonly group: string;
   readonly kind: string;
+  readonly advanced?: boolean;
+  readonly enabledBy?: string;
   readonly default?: unknown;
   readonly min?: number;
   readonly max?: number;

@@ -22,7 +22,9 @@ _WHITE_D65: tuple[float, float, float] = (
     sum(_SRGB_TO_XYZ_ROWS[1]),
     sum(_SRGB_TO_XYZ_ROWS[2]),
 )
-_LAB_EPS, _LAB_KAPPA, _LAB_DELTA = 216.0 / 24389.0, 24389.0 / 27.0, 6.0 / 29.0
+_LAB_EPS = 216.0 / 24389.0
+_LAB_KAPPA = 24389.0 / 27.0
+_LAB_DELTA = 6.0 / 29.0
 QUANTILE_BOUNDS: tuple[float, ...] = (0.0, 0.20, 0.40, 0.62, 0.84, 1.0)
 QUANTILE_MIDS: tuple[float, ...] = (0.10, 0.30, 0.51, 0.73, 0.92)
 
@@ -76,20 +78,18 @@ def compress_chroma_to_linear_srgb(lab: torch.Tensor, steps: int = 20) -> tuple[
     if not bool(torch.any(outside)):
         return linear.clamp(0.0, 1.0), factors
     req = lab[outside]
-    lo, hi = (
-        torch.zeros(req.shape[0], dtype=req.dtype, device=req.device),
-        torch.ones(req.shape[0], dtype=req.dtype, device=req.device),
-    )
+    lo = torch.zeros(req.shape[0], dtype=req.dtype, device=req.device)
+    hi = torch.ones(req.shape[0], dtype=req.dtype, device=req.device)
     for _ in range(steps):
         mid = 0.5 * (lo + hi)
         probe = lab_to_linear_rgb(torch.stack((req[:, 0], req[:, 1] * mid, req[:, 2] * mid), dim=-1))
         fits = torch.all((probe >= -1e-6) & (probe <= 1.0 + 1e-6), dim=-1)
-        lo, hi = torch.where(fits, mid, lo), torch.where(fits, hi, mid)
-    linear, factors = linear.clone(), factors.clone()
-    linear[outside], factors[outside] = (
-        lab_to_linear_rgb(torch.stack((req[:, 0], req[:, 1] * lo, req[:, 2] * lo), dim=-1)),
-        lo,
-    )
+        lo = torch.where(fits, mid, lo)
+        hi = torch.where(fits, hi, mid)
+    linear = linear.clone()
+    factors = factors.clone()
+    linear[outside] = lab_to_linear_rgb(torch.stack((req[:, 0], req[:, 1] * lo, req[:, 2] * lo), dim=-1))
+    factors[outside] = lo
     return linear.clamp(0.0, 1.0), factors
 
 
@@ -109,18 +109,22 @@ def eval_pchip(knots_x: Sequence[float], knots_y: Sequence[float], query: torch.
     h = [knots_x[i + 1] - knots_x[i] for i in range(m - 1)]
     if any(step <= 0.0 for step in h):
         raise ValueError(f"PCHIP knots must be strictly increasing: {list(knots_x)}")
-    delta, slopes = [(knots_y[i + 1] - knots_y[i]) / h[i] for i in range(m - 1)], [0.0] * m
-    slopes[0], slopes[-1] = _edge_slope(h[0], h[1], delta[0], delta[1]), _edge_slope(h[-1], h[-2], delta[-1], delta[-2])
+    delta = [(knots_y[i + 1] - knots_y[i]) / h[i] for i in range(m - 1)]
+    slopes = [0.0] * m
+    slopes[0] = _edge_slope(h[0], h[1], delta[0], delta[1])
+    slopes[-1] = _edge_slope(h[-1], h[-2], delta[-1], delta[-2])
     for k in range(1, m - 1):
         if delta[k - 1] * delta[k] > 0.0:
-            w1, w2 = 2.0 * h[k] + h[k - 1], h[k] + 2.0 * h[k - 1]
+            w1 = 2.0 * h[k] + h[k - 1]
+            w2 = h[k] + 2.0 * h[k - 1]
             slopes[k] = (w1 + w2) / (w1 / delta[k - 1] + w2 / delta[k])
     xt, yt, ht, dt = (torch.tensor(v, dtype=query.dtype, device=query.device) for v in (knots_x, knots_y, h, slopes))
     xc = query.clamp(knots_x[0], knots_x[-1])
     idx = torch.searchsorted(xt[1:-1], xc, right=True)
     hk = ht[idx]
     t = (xc - xt[idx]) / hk
-    t2, t3 = t * t, t * t * t
+    t2 = t * t
+    t3 = t * t * t
     return (
         (2.0 * t3 - 3.0 * t2 + 1.0) * yt[idx]
         + (t3 - 2.0 * t2 + t) * hk * dt[idx]
@@ -181,7 +185,8 @@ def box_blur_2d(channel: torch.Tensor, radius: int) -> torch.Tensor:
 
 
 def guided_filter_2d(guide: torch.Tensor, src: torch.Tensor, radius: int = 8, eps: float = 1e-3) -> torch.Tensor:
-    mi, mp = box_blur_2d(guide, radius), box_blur_2d(src, radius)
+    mi = box_blur_2d(guide, radius)
+    mp = box_blur_2d(src, radius)
     a = (box_blur_2d(guide * src, radius) - mi * mp) / (
         (box_blur_2d(guide * guide, radius) - mi * mi).clamp(min=0.0) + eps
     )
@@ -213,8 +218,11 @@ def apply_filmic_tone_and_halation(
     sf, hr, sh = (max(0.0, min(1.0, float(v))) * strength for v in (shadow_floor, highlight_rolloff, sun_halation))
     if sf == 0.0 and hr == 0.0 and sh == 0.0:
         return linear_rgb
-    out_lin, lab = linear_rgb, linear_rgb_to_lab(linear_rgb)
-    luma, ch_a, ch_b = lab[..., 0], lab[..., 1], lab[..., 2]
+    out_lin = linear_rgb
+    lab = linear_rgb_to_lab(linear_rgb)
+    luma = lab[..., 0]
+    ch_a = lab[..., 1]
+    ch_b = lab[..., 2]
     floor_l = 0.0
     if sf > 0.0:
         img_p1 = float(torch.quantile(luma.reshape(-1).to(torch.float32), 0.01).item())
@@ -232,11 +240,13 @@ def apply_filmic_tone_and_halation(
             100.0 - 3.8 * hr,
         ]
         damp = torch.where(luma <= 20.0, torch.ones_like(line_mask), 1.0 - 0.55 * line_mask)
-        new_l, hi_w = luma + (eval_pchip(kx, ky, luma) - luma) * damp, smoothstep((luma - 91.0) / 6.0) * hr
+        new_l = luma + (eval_pchip(kx, ky, luma) - luma) * damp
+        hi_w = smoothstep((luma - 91.0) / 6.0) * hr
         new_b = ch_b - (floor_l / 14.0) * 3.0 * (1.0 - smoothstep(luma / 36.0)) * (1.0 - skin_mask) + 2.6 * hi_w
         out_lin, _ = compress_chroma_to_linear_srgb(torch.stack((new_l, ch_a + 1.2 * hi_w, new_b), dim=-1))
     if sh > 0.0:
-        sun_core, md = smoothstep((luma - 90.0) / 5.0), min(luma.shape[0], luma.shape[1])
+        sun_core = smoothstep((luma - 90.0) / 5.0)
+        md = min(luma.shape[0], luma.shape[1])
         s2d = sun_core.unsqueeze(0).unsqueeze(0)
         halo = (
             (

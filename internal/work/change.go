@@ -15,6 +15,7 @@ type Change struct {
 }
 
 func (c *Change) Tx() *sql.Tx { return c.tx }
+
 func (c *Change) Emit(ev contract.DomainEvent, domains []string, res *contract.ResourceRef, sens contract.Sensitivity) {
 	var resCopy *contract.ResourceRef
 	if res != nil {
@@ -23,7 +24,9 @@ func (c *Change) Emit(ev contract.DomainEvent, domains []string, res *contract.R
 	}
 	c.staged = append(c.staged, contract.StagedEvent{Event: ev, Domains: slices.Clone(domains), Resource: resCopy, Sensitivity: sens})
 }
+
 func (c *Change) onCommit(fn func()) { c.afterCommit = append(c.afterCommit, fn) }
+
 func (e *Engine) Change(ctx context.Context, fn func(c *Change) error) error {
 	var committedStaged []contract.StagedEvent
 	var callbacks []func()
@@ -33,7 +36,8 @@ func (e *Engine) Change(ctx context.Context, fn func(c *Change) error) error {
 		if err := fn(ch); err != nil {
 			return err
 		}
-		committedStaged, callbacks = ch.staged, ch.afterCommit
+		committedStaged = ch.staged
+		callbacks = ch.afterCommit
 		return nil
 	})
 	if err != nil {
@@ -49,6 +53,7 @@ func (e *Engine) Change(ctx context.Context, fn func(c *Change) error) error {
 	}
 	return nil
 }
+
 func (e *Engine) CommitFile(ctx context.Context, path string, data []byte, events ...contract.StagedEvent) error {
 	if err := store.CommitBytes(path, data); err != nil {
 		return err
@@ -58,6 +63,7 @@ func (e *Engine) CommitFile(ctx context.Context, path string, data []byte, event
 	}
 	return nil
 }
+
 func (e *Engine) Publish(ctx context.Context, ev contract.StagedEvent) contract.TaggedEvent {
 	return e.bus.publish(ctx, ev)
 }

@@ -17,6 +17,7 @@ type MediaStream struct {
 	Resource    *contract.ResourceRef
 	Sensitivity contract.Sensitivity
 }
+
 type MediaReader func(ctx context.Context, variant contract.MediaVariant, sha256 string) (*MediaStream, error)
 
 func (c *Catalog) RegisterMediaReader(variant contract.MediaVariant, fn MediaReader) {
@@ -24,12 +25,14 @@ func (c *Catalog) RegisterMediaReader(variant contract.MediaVariant, fn MediaRea
 	c.media[variant] = fn
 	c.mu.Unlock()
 }
+
 func (c *Catalog) failMedia(ctx context.Context, err error) (io.ReadCloser, string, error) {
 	if c.stream != nil {
 		c.stream.LogFailure(ctx, "media.read", err)
 	}
 	return nil, "", diag.Project(ctx, err)
 }
+
 func (c *Catalog) ReadMedia(ctx context.Context, caller auth.Caller, via string, variant contract.MediaVariant, sha256 string) (io.ReadCloser, string, error) {
 	ctx = diag.WithTrace(ctx, diag.TraceFrom(ctx))
 	c.mu.RLock()

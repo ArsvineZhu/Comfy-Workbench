@@ -2,6 +2,10 @@ package domains_core_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/domain/assets"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -14,16 +18,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/domain/assets"
 )
 
 func TestAssetsPNGMetaDedupFailClosedMediaProposalsAndOrphanGC(t *testing.T) {
 	env := newTestEnv(t, nil)
-	owner, ctx, pngBytes := auth.OwnerCaller(), context.Background(), buildPNGWithChunks(t, 640, 480, color.NRGBA{R: 0x33, G: 0x66, B: 0xcc, A: 0xff},
+	owner := auth.OwnerCaller()
+	ctx := context.Background()
+	pngBytes := buildPNGWithChunks(t, 640, 480, color.NRGBA{R: 0x33, G: 0x66, B: 0xcc, A: 0xff},
 		map[string]string{"prompt": `{"3":{"class_type":"KSampler","inputs":{"seed":42}}}`, "parameters": "1girl, solo, blue_eyes\nNegative prompt: lowres\nSteps: 28, Sampler: Euler, Seed: 42"},
 		map[string]string{"workflow": `{"last_node_id":9,"nodes":[]}`},
 	)
@@ -34,7 +35,8 @@ func TestAssetsPNGMetaDedupFailClosedMediaProposalsAndOrphanGC(t *testing.T) {
 	det := impOut.Items[0]
 	sha := det.Summary.SHA256
 	failIf(t, det.Summary.Width != 640 || det.Summary.Height != 480 || det.PromptMeta["prompt"] == nil || det.PromptMeta["workflow"] == nil || det.PromptMeta["parameters"] == nil, "unexpected PNG dimensions or metadata: %+v %+v", det.Summary, det.PromptMeta)
-	upDet, listed := callOp[contract.AssetDetail](t, env.cat, owner, "assets.upload", assets.UploadAssetInput{DataB64: base64.StdEncoding.EncodeToString(pngBytes), SourceName: "dup.png"}), callOp[assets.ListAssetsOutput](t, env.cat, owner, "assets.list", assets.ListAssetsInput{})
+	upDet := callOp[contract.AssetDetail](t, env.cat, owner, "assets.upload", assets.UploadAssetInput{DataB64: base64.StdEncoding.EncodeToString(pngBytes), SourceName: "dup.png"})
+	listed := callOp[assets.ListAssetsOutput](t, env.cat, owner, "assets.list", assets.ListAssetsInput{})
 	failIf(t, upDet.Summary.SHA256 != sha || len(listed.Items) != 1, "expected deduplicated asset sha=%s count=%d", upDet.Summary.SHA256, len(listed.Items))
 	must(t, env.assets.SaveAutoTags(ctx, sha, []contract.AssetTagScore{{Category: "general", Tag: "1girl", Score: 0.98}, {Category: "general", Tag: "watermark", Score: 0.75}, {Category: "general", Tag: "smile", Score: 0.65}}))
 	dur := 24 * time.Hour
@@ -83,12 +85,14 @@ func TestAssetsPNGMetaDedupFailClosedMediaProposalsAndOrphanGC(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(env.dir, "cache", "thumbs", sha+".png")); err != nil {
 		t.Fatalf("expected cached thumbnail on disk: %v", err)
 	}
-	comfyIn, comfyCkpt := filepath.Join(env.dir, "comfyui", "input"), filepath.Join(env.dir, "comfyui", "models", "checkpoints")
+	comfyIn := filepath.Join(env.dir, "comfyui", "input")
+	comfyCkpt := filepath.Join(env.dir, "comfyui", "models", "checkpoints")
 	must(t, os.MkdirAll(comfyIn, 0o700))
 	must(t, os.MkdirAll(comfyCkpt, 0o700))
 	must(t, os.WriteFile(filepath.Join(comfyIn, "ref.png"), pngBytes, 0o600))
 	must(t, os.WriteFile(filepath.Join(comfyCkpt, "wai.safetensors"), []byte("stub"), 0o600))
-	synced, studioMods := callOp[assets.StudioMediaListOutput](t, env.cat, owner, "assets.syncStudioMedia", assets.SyncStudioMediaInput{Folder: "input", Ingest: true}), callOp[contract.StudioMediaModels](t, env.cat, owner, "assets.studioMedia.models", nil)
+	synced := callOp[assets.StudioMediaListOutput](t, env.cat, owner, "assets.syncStudioMedia", assets.SyncStudioMediaInput{Folder: "input", Ingest: true})
+	studioMods := callOp[contract.StudioMediaModels](t, env.cat, owner, "assets.studioMedia.models", nil)
 	if len(synced.Items) != 1 || synced.Items[0].SHA256 != sha || !slices.Equal(studioMods.Checkpoints, []string{"wai.safetensors"}) {
 		t.Fatalf("unexpected studio media sync/models: %+v %+v", synced.Items, studioMods)
 	}
@@ -97,4 +101,21 @@ func TestAssetsPNGMetaDedupFailClosedMediaProposalsAndOrphanGC(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(env.dir, "cache", "thumbs", strings.Repeat("f", 64)+".png"), []byte("orphan"), 0o600))
 	gcOut := callOp[assets.PurgeOrphansOutput](t, env.cat, owner, "assets.purgeOrphans", nil)
 	failIf(t, gcOut.RemovedBlobs != 1 || gcOut.RemovedThumbs != 1 || env.blobs.Exists(orphanSHA) || !env.blobs.Exists(sha), "unexpected orphan GC result: %+v", gcOut)
+
+	// WebP blobs must be served directly with image/webp for MediaThumb instead of generating a grey PNG placeholder.
+	webpBytes := []byte{
+		'R', 'I', 'F', 'F', 22, 0, 0, 0, 'W', 'E', 'B', 'P',
+		'V', 'P', '8', 'L', 10, 0, 0, 0, 0x2f, 0x01, 0x40, 0x00, 0x00, 0, 0, 0, 0, 0,
+	}
+	webpDet := callOp[contract.AssetDetail](t, env.cat, owner, "assets.upload", assets.UploadAssetInput{
+		DataB64: base64.StdEncoding.EncodeToString(webpBytes), SourceName: "sample.webp",
+	})
+	webpSHA := webpDet.Summary.SHA256
+	env.safety.views[webpSHA] = contract.SafetyView{Level: contract.SafetySafe, Blurred: false, Source: contract.SafetySourceManual}
+	env.safety.blocked[webpSHA] = false
+	webpRC, webpMime, err := env.cat.ReadMedia(ctx, owner, "ui", contract.MediaThumb, webpSHA)
+	must(t, err)
+	servedWebp, _ := io.ReadAll(webpRC)
+	_ = webpRC.Close()
+	failIf(t, webpMime != "image/webp" || !bytes.Equal(servedWebp, webpBytes), "expected raw webp passthrough on MediaThumb, got mime=%q len=%d", webpMime, len(servedWebp))
 }

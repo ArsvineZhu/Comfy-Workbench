@@ -4,6 +4,7 @@ import ast
 import hashlib
 import http.server
 import json
+import os
 import re
 import subprocess
 import sys
@@ -69,17 +70,49 @@ PROD_SCAN_ROOTS = (
 
 
 def _all_tracked_files() -> list[tuple[str, Path]]:
-    result = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
-        cwd=ROOT,
+    git_probe = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--show-toplevel"],
         capture_output=True,
-        encoding="utf-8",
-        check=True,
+        text=True,
+        check=False,
     )
+    if (ROOT / ".git").exists() or (
+        git_probe.returncode == 0 and Path(git_probe.stdout.strip()).resolve() == ROOT.resolve()
+    ):
+        result = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
+            cwd=ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
+        raw_paths = [rel for rel in result.stdout.rstrip("\0").split("\0") if rel]
+    else:
+        skip_dirs = {
+            ".git",
+            "node_modules",
+            "dist",
+            "build",
+            "target",
+            ".venv",
+            "venv",
+            "__pycache__",
+            ".ruff_cache",
+            "runtime",
+            "studio_data",
+        }
+        raw_paths = list[str]()
+        for dirpath, dirnames, filenames in os.walk(ROOT):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for fn in filenames:
+                rel = (Path(dirpath) / fn).relative_to(ROOT).as_posix()
+                if rel == "local.toml" or rel.startswith(
+                    ("legacy-readable-export/", "user/prompt-ide/", "custom_nodes/ComfyUI-Prompt-IDE/user/")
+                ):
+                    continue
+                raw_paths.append(rel)
     items: list[tuple[str, Path]] = []
-    for rel in result.stdout.rstrip("\0").split("\0"):
-        if not rel:
-            continue
+    for rel in sorted(raw_paths):
         norm = rel.replace("\\", "/")
         path = ROOT / norm
         if path.is_file() and not path.is_symlink():
@@ -329,7 +362,8 @@ class ArchitectureBoundaryTests(unittest.TestCase):
 
         class RangeHandler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                ua, rng = self.headers.get("User-Agent"), self.headers.get("Range")
+                ua = self.headers.get("User-Agent")
+                rng = self.headers.get("Range")
                 seen_headers.append((ua, rng))
                 if rng and rng.startswith("bytes="):
                     start = int(rng.removeprefix("bytes=").split("-", 1)[0])
@@ -348,7 +382,8 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 _ = (format, args)
 
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
-        port, srv_thread = httpd.server_address[1], threading.Thread(target=httpd.serve_forever, daemon=True)
+        port = httpd.server_address[1]
+        srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         srv_thread.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:

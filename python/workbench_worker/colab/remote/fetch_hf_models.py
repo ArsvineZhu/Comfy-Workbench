@@ -22,7 +22,8 @@ class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
         self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
     ) -> urllib.request.Request | None:
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        ou, nu = urlparse(req.full_url), urlparse(newurl)
+        ou = urlparse(req.full_url)
+        nu = urlparse(newurl)
         if new_req is not None and (ou.scheme.lower(), ou.netloc.lower()) != (nu.scheme.lower(), nu.netloc.lower()):
             for d in (new_req.headers, new_req.unredirected_hdrs):
                 for key in [k for k in d if k.lower() == "authorization"]:
@@ -96,10 +97,13 @@ def main() -> int:
     headers = {"User-Agent": _GOOGLE_AGENT_UA, **({"Authorization": f"Bearer {tok}"} if tok else {})}
     opener = urllib.request.build_opener(_NoAuthCrossHostRedirectHandler())
     for it in hf_models:
-        iid, dest_rel = _as_str(it["id"], "id"), _safe_rel(_as_str(it["dest"], "dest"), "dest")
+        iid = _as_str(it["id"], "id")
+        dest_rel = _safe_rel(_as_str(it["dest"], "dest"), "dest")
         save_as = _safe_rel(_as_str(it["save_as"], "save_as"), "save_as", single_segment=True)
-        url, exp_b = _as_str(it["url"], "url"), _as_int(it["bytes"], "bytes")
-        exp_sha, dest_p = _as_str(it["sha256"], "sha256").lower(), drive_root / dest_rel / save_as
+        url = _as_str(it["url"], "url")
+        exp_b = _as_int(it["bytes"], "bytes")
+        exp_sha = _as_str(it["sha256"], "sha256").lower()
+        dest_p = drive_root / dest_rel / save_as
         dest_p.parent.mkdir(parents=True, exist_ok=True)
         if dest_p.exists() and dest_p.stat().st_size == exp_b:
             if not verify_sha:
@@ -109,10 +113,13 @@ def main() -> int:
                 print(f"[OK]   {dest_rel}/{save_as} (SHA256 verified)", flush=True)
                 continue
             print(f"[REDO] {save_as} SHA256 mismatch: {act_sha} != {exp_sha}", flush=True)
-        part_p, tmp_d = tmp_dir / f"{save_as}.part", dest_p.with_name(f"{dest_p.name}.part")
+        part_p = tmp_dir / f"{save_as}.part"
+        tmp_d = dest_p.with_name(f"{dest_p.name}.part")
         part_p.unlink(missing_ok=True)
         print(f"[DOWN] {save_as} ({exp_b / (1024**2):.2f} MB) <- {url}", flush=True)
-        h, written, next_pct = hashlib.sha256(), 0, 10
+        h = hashlib.sha256()
+        written = 0
+        next_pct = 10
         try:
             with opener.open(urllib.request.Request(url, headers=headers), timeout=60) as resp, open(part_p, "wb") as f:
                 total = int(cl) if (cl := resp.headers.get("Content-Length")) else exp_b
@@ -122,7 +129,8 @@ def main() -> int:
                         h.update(chunk)
                         written += len(chunk)
                         while int(written * 100 / max(total, 1)) >= next_pct and next_pct <= 100:
-                            mb_w, mb_t = written / (1024**2), total / (1024**2)
+                            mb_w = written / (1024**2)
+                            mb_t = total / (1024**2)
                             print(f"  [{iid}] {next_pct:3d}% ({mb_w:.1f}/{mb_t:.1f} MB)", flush=True)
                             next_pct += 10
             if written != exp_b or h.hexdigest().lower() != exp_sha:

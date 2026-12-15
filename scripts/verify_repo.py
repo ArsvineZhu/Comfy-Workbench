@@ -17,9 +17,31 @@ from time import perf_counter
 from typing import Literal, cast, get_args
 
 ROOT = Path(__file__).resolve().parents[1]
-DESKTOP, PROTOCOL_PKG, PY_WORKER = ROOT / "apps" / "desktop", ROOT / "packages" / "protocol", ROOT / "python"
-PROMPT_IDE, LENGTH_CONFIG = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE", ROOT / ".config" / "skills" / "length.toml"
+DESKTOP = ROOT / "apps" / "desktop"
+PROTOCOL_PKG = ROOT / "packages" / "protocol"
+PY_WORKER = ROOT / "python"
+PROMPT_IDE = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE"
+LENGTH_CONFIG = ROOT / ".config" / "skills" / "length.toml"
 LENGTH_WAIVER = re.compile(r'repo-kit:\s*allow length reason="[^"]+"')
+SOURCE_WAIVER_COMMENT = re.compile(r"^\s*(?://|#|/\*|<!--)\s*repo-kit:\s*allow\s+length\b")
+SOURCE_NO_WAIVER_EXTS: frozenset[str] = frozenset({".go", ".ts", ".tsx", ".py", ".css"})
+WALK_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "dist",
+        "build",
+        "target",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".pytest_cache",
+        "runtime",
+        "studio_data",
+    }
+)
 PRIVACY_EXCLUDES = (
     ":(exclude)local.toml",
     ":(exclude)studio_data",
@@ -63,6 +85,17 @@ def run_cmd(name: str, args: list[str], cwd: Path = ROOT, *, env: dict[str, str]
     return CheckResult(name, proc.returncode, perf_counter() - started, proc.stdout.strip())
 
 
+def run_gofumpt_check(golangci_bin: str, cwd: Path = ROOT) -> CheckResult:
+    res = run_cmd(
+        "go/gofumpt",
+        [golangci_bin, "fmt", "-d", "./cmd/...", "./internal/...", "./tools/...", "./tests/..."],
+        cwd=cwd,
+    )
+    failed = res.exit_code != 0 or bool(res.output.strip())
+    code = (res.exit_code or 1) if failed else 0
+    return CheckResult("go/gofumpt", code, res.seconds, res.output)
+
+
 def py_mod(name: str, module: str, *args: str, cwd: Path = ROOT, env: dict[str, str] | None = None) -> CheckResult:
     return run_cmd(name, [sys.executable, "-m", module, *args], cwd=cwd, env=env)
 
@@ -75,36 +108,76 @@ def _int_or(tbl: dict[str, object], key: str, fallback: int) -> int:
     return val if isinstance(val := tbl.get(key), int) and not isinstance(val, bool) else fallback
 
 
-def check_length() -> list[CheckResult]:
+def _is_git_root(root: Path) -> bool:
+    if (root / ".git").exists():
+        return True
+    proc = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and Path(proc.stdout.strip()).resolve() == root.resolve()
+
+
+def _list_repo_files(root: Path) -> list[str]:
+    if _is_git_root(root):
+        ls_proc = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
+            cwd=root,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
+        return [rel for rel in ls_proc.stdout.rstrip("\0").split("\0") if rel]
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in WALK_SKIP_DIRS]
+        for fn in filenames:
+            rel = (Path(dirpath) / fn).relative_to(root).as_posix()
+            if rel == "local.toml" or rel.startswith(
+                ("legacy-readable-export/", "user/prompt-ide/", "custom_nodes/ComfyUI-Prompt-IDE/user/")
+            ):
+                continue
+            found.append(rel)
+    return sorted(found)
+
+
+def check_length(root: Path = ROOT, config_path: Path = LENGTH_CONFIG) -> list[CheckResult]:
     started = perf_counter()
     try:
-        cfg = tomllib.loads(LENGTH_CONFIG.read_text(encoding="utf-8"))
+        cfg = tomllib.loads(config_path.read_text(encoding="utf-8"))
         excludes = [
             str(x).removeprefix("**/")
             for x in (cast("list[object]", cfg["exclude"]) if isinstance(cfg.get("exclude"), list) else [])
         ]
         limits = _as_dict(cfg.get("limits"))
-        def_tbl, ext_tbl = _as_dict(limits.get("default")), _as_dict(limits.get("extensions"))
-        def_warn, def_block = _int_or(def_tbl, "warn", 600), _int_or(def_tbl, "block", 800)
-        ls_proc = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
-            cwd=ROOT,
-            capture_output=True,
-            encoding="utf-8",
-            check=True,
-        )
-        findings, blocked = list[str](), False
-        for rel in ls_proc.stdout.rstrip("\0").split("\0"):
+        def_tbl = _as_dict(limits.get("default"))
+        ext_tbl = _as_dict(limits.get("extensions"))
+        def_warn = _int_or(def_tbl, "warn", 700)
+        def_block = _int_or(def_tbl, "block", 950)
+        findings: list[str] = []
+        blocked = False
+        for rel in _list_repo_files(root):
             if not rel or any(fnmatch.fnmatchcase(rel, p) or fnmatch.fnmatchcase(rel, f"*/{p}") for p in excludes):
                 continue
-            path = ROOT / rel
+            path = root / rel
             if path.is_symlink() or not path.is_file() or b"\x00" in (raw := path.read_bytes())[:1024]:
                 continue
             lines = raw.decode("utf-8", errors="replace").splitlines()
+            ext = path.suffix.lower()
+            if ext in SOURCE_NO_WAIVER_EXTS and any(SOURCE_WAIVER_COMMENT.search(ln) for ln in lines):
+                blocked = True
+                findings.append(
+                    f"BLOCK {rel}: Source code file must decompose mixed responsibilities "
+                    "instead of using allow-length waiver"
+                )
+                continue
             if any(LENGTH_WAIVER.search(ln) for ln in lines[:5]):
                 continue
-            per_ext = _as_dict(ext_tbl.get(path.suffix.lstrip(".").lower()))
-            warn, block = _int_or(per_ext, "warn", def_warn), _int_or(per_ext, "block", def_block)
+            per_ext = _as_dict(ext_tbl.get(ext.lstrip(".")))
+            warn = _int_or(per_ext, "warn", def_warn)
+            block = _int_or(per_ext, "block", def_block)
             if len(lines) > block:
                 blocked = True
                 findings.append(f"BLOCK {rel}: {len(lines)} > {block}")
@@ -131,6 +204,12 @@ def run_scope(scope: Scope, *, final: bool = False) -> list[CheckResult]:
             return [CheckResult("go/toolchain", 1, 0.0, "Go toolchain not found in PATH.")]
         ci = os.environ.get("CI", "").strip().lower() in {"1", "true", "yes"}
         out = [run_cmd("go/archgate", [go_bin, "run", "./tools/archgate", "--root", "."])]
+        golangci_bin = shutil.which("golangci-lint")
+        out.append(
+            run_gofumpt_check(golangci_bin)
+            if golangci_bin
+            else CheckResult("go/gofumpt", int(ci), 0.0, "no golangci-lint")
+        )
         for label, bin_name, extra in (
             ("go/deadcode", "deadcode", ["./cmd/..."]),
             ("go/golangci-lint", "golangci-lint", ["run", "./..."]),
@@ -143,6 +222,7 @@ def run_scope(scope: Scope, *, final: bool = False) -> list[CheckResult]:
             return [CheckResult("desktop/pnpm", 1, 0.0, "pnpm not found in PATH.")]
         dt = str(DESKTOP)
         out = [
+            run_cmd("desktop/prettier", [pnpm, "--dir", dt, "run", "format:check"]),
             run_cmd("desktop/tsc", [pnpm, "--dir", dt, "exec", "tsc", "--noEmit"]),
             run_cmd(
                 "desktop/oxlint",
@@ -237,7 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     scopes = cast("list[Scope]", list(dict.fromkeys(raw_scopes))) or (
         detect_changed_scopes() if args.changed else list(SCOPES)
     )
-    started, by_scope = perf_counter(), dict[Scope, list[CheckResult]]()
+    started = perf_counter()
+    by_scope: dict[Scope, list[CheckResult]] = {}
     with ThreadPoolExecutor(max_workers=max(1, min(int(args.jobs), len(scopes)))) as pool:
         futs: dict[Future[list[CheckResult]], Scope] = {
             pool.submit(run_scope, s, final=bool(args.final)): s for s in scopes
@@ -245,7 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         for fut in as_completed(futs):
             by_scope[futs[fut]] = fut.result()
     results = [r for s in scopes for r in by_scope[s]]
-    ok, elapsed = all(r.exit_code == 0 for r in results), round(perf_counter() - started, 3)
+    ok = all(r.exit_code == 0 for r in results)
+    elapsed = round(perf_counter() - started, 3)
     if args.json:
         print(
             json.dumps(

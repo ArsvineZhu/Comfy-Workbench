@@ -32,10 +32,12 @@ class TestPromptIDEImageDesaturate(unittest.TestCase):
             self.assertAlmostEqual(float(out_y[0, 0, 2]), wb, places=5)
             self.assertTrue(torch.allclose(out[..., 3], image[..., 3], atol=1e-6))
         with self.subTest("test_desaturate_one_preserves_original_rgb"):
-            node, image = PromptIDEImageDesaturate(), torch.rand((2, 4, 4, 3), dtype=torch.float32)
+            node = PromptIDEImageDesaturate()
+            image = torch.rand((2, 4, 4, 3), dtype=torch.float32)
             (out) = node.desaturate(image=image, saturation=1.0)
             self.assertTrue(torch.allclose(out, image, atol=1e-6))
         with self.subTest("test_desaturate_rejects_invalid_shape"):
-            node, bad = PromptIDEImageDesaturate(), torch.zeros((4, 4, 3), dtype=torch.float32)
+            node = PromptIDEImageDesaturate()
+            bad = torch.zeros((4, 4, 3), dtype=torch.float32)
             with self.assertRaises(ValueError):
                 _ = node.desaturate(image=bad, saturation=0.0)

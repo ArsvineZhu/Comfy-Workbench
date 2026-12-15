@@ -25,8 +25,12 @@ WorkerErrorCode = Literal[
     "INTERNAL",
 ]
 JSONRPC_VERSION = "2.0"
-PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND = -32700, -32600, -32601
-INVALID_PARAMS, INTERNAL_ERROR, WORKER_ERROR = -32602, -32603, -32000
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+WORKER_ERROR = -32000
 
 
 class WorkerRpcError(RuntimeError):
@@ -39,7 +43,9 @@ class WorkerRpcError(RuntimeError):
         details: Mapping[str, object] | None = None,
     ) -> None:
         super().__init__(message)
-        self.code, self.message, self.error_code = code, message, error_code
+        self.code = code
+        self.message = message
+        self.error_code = error_code
         self.details: dict[str, object] | None = dict(details) if details is not None else None
 
     def to_payload(self) -> JsonDict:
@@ -58,7 +64,8 @@ class PromptReply:
 
 class _PromptWaiter:
     def __init__(self) -> None:
-        self._event, self._reply = threading.Event(), cast("PromptReply | None", None)
+        self._event = threading.Event()
+        self._reply = cast("PromptReply | None", None)
 
     def resolve(self, reply: PromptReply) -> None:
         self._reply = reply
@@ -83,7 +90,8 @@ class _PromptWaiter:
 
 class _PromptRegistry:
     def __init__(self) -> None:
-        self._lock, self._waiters = threading.Lock(), dict[str, _PromptWaiter]()
+        self._lock = threading.Lock()
+        self._waiters = dict[str, _PromptWaiter]()
 
     def register(self, prompt_id: str) -> _PromptWaiter:
         waiter = _PromptWaiter()
@@ -146,7 +154,15 @@ class RequestContext:
         )
 
     def prompt(
-        self, prompt_id: str, *, title: str, message: str, secret: bool = False, timeout_s: float = 120.0
+        self,
+        prompt_id: str,
+        *,
+        title: str,
+        message: str,
+        secret: bool = False,
+        confirm_only: bool = False,
+        url: str | None = None,
+        timeout_s: float = 120.0,
     ) -> str:
         self.check_cancelled()
         if not (key := prompt_id.strip()):
@@ -155,10 +171,18 @@ class RequestContext:
                 key = f"{self.request_id}:prompt:{self._prompt_seq}"
         waiter = self._prompts.register(key)
         try:
-            self._emit(
-                "$/prompt_request",
-                {"id": self.request_id, "promptId": key, "title": title, "message": message, "secret": bool(secret)},
-            )
+            payload: JsonDict = {
+                "id": self.request_id,
+                "promptId": key,
+                "title": title,
+                "message": message,
+                "secret": bool(secret),
+            }
+            if confirm_only:
+                payload["confirmOnly"] = True
+            if url:
+                payload["url"] = url
+            self._emit("$/prompt_request", payload)
             return waiter.wait(cancel_event=self.cancelled, timeout_s=timeout_s).value
         finally:
             self._prompts.unregister(key)
@@ -191,15 +215,18 @@ class JsonRpcServer:
         single_flight: bool = False,
         on_shutdown: Callable[[], None] | None = None,
     ) -> None:
-        self._stdin, self._stdout, self._single_flight, self._on_shutdown = stdin, stdout, single_flight, on_shutdown
+        self._stdin = stdin
+        self._stdout = stdout
+        self._single_flight = single_flight
+        self._on_shutdown = on_shutdown
         self._handlers: dict[str, RpcHandler] = {}
-        self._write_lock, self._active_lock = threading.Lock(), threading.Lock()
-        self._flight_lock, self._threads_lock = threading.Lock(), threading.Lock()
-        self._active, self._prompts, self._threads = (
-            dict[RpcId, threading.Event](),
-            _PromptRegistry(),
-            set[threading.Thread](),
-        )
+        self._write_lock = threading.Lock()
+        self._active_lock = threading.Lock()
+        self._flight_lock = threading.Lock()
+        self._threads_lock = threading.Lock()
+        self._active = dict[RpcId, threading.Event]()
+        self._prompts = _PromptRegistry()
+        self._threads = set[threading.Thread]()
 
     def register(self, method: str, handler: RpcHandler) -> None:
         self._handlers[method] = handler
@@ -278,7 +305,8 @@ class JsonRpcServer:
                 None, WorkerRpcError("Expected JSON-RPC 2.0 object.", error_code="INVALID_INPUT", code=INVALID_REQUEST)
             )
             return
-        method, raw_id = msg.get("method"), msg.get("id")
+        method = msg.get("method")
+        raw_id = msg.get("id")
         opt_id = cast("RpcId", raw_id) if _is_valid_id(raw_id) else None
         if not isinstance(method, str) or not method:
             self._write_error(
@@ -330,11 +358,10 @@ class JsonRpcServer:
     def serve_forever(self, *, protect_stdio: bool = True) -> int:
         own_rpc_stream = False
         if self._stdout is None:
-            self._stdout, own_rpc_stream = (
-                (protect_stdio_framing() if protect_stdio else sys.stdout.buffer),
-                protect_stdio,
-            )
-        in_stream, interrupted = (self._stdin if self._stdin is not None else sys.stdin.buffer), False
+            self._stdout = protect_stdio_framing() if protect_stdio else sys.stdout.buffer
+            own_rpc_stream = protect_stdio
+        in_stream = self._stdin if self._stdin is not None else sys.stdin.buffer
+        interrupted = False
         try:
             while line := in_stream.readline():
                 self._dispatch_line(line)

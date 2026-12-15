@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import importlib.util
 import json
 import os
 import pathlib
 import re
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from importlib import import_module, resources
@@ -20,6 +22,11 @@ from workbench_worker.rpc import WorkerErrorCode
 
 class ColabCliError(RuntimeError):
     error_code: WorkerErrorCode = "INTERNAL"
+
+    def __init__(self, message: str, *, error_code: WorkerErrorCode | None = None) -> None:
+        super().__init__(message)
+        if error_code is not None:
+            self.error_code = error_code
 
 
 class _ColabClient(Protocol):
@@ -118,7 +125,8 @@ def get_oauth_status() -> dict[str, object]:
 
 
 def start_oauth_flow() -> tuple[Any, str]:
-    auth, oauthlib = _auth_module(), import_module("google_auth_oauthlib.flow")
+    auth = _auth_module()
+    oauthlib = import_module("google_auth_oauthlib.flow")
     flow = oauthlib.InstalledAppFlow.from_client_config(_load_oauth_client_config(), auth.PUBLIC_SCOPES)
     flow.redirect_uri = auth.REMOTE_REDIRECT_URI
     auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")  # noqa: S106
@@ -140,7 +148,8 @@ def clear_oauth_state() -> None:
 
 def unassign_endpoint(endpoint: str) -> None:
     try:
-        auth, mod = _auth_module(), cast(_ColabClientModule, import_module("colab_cli.client"))
+        auth = _auth_module()
+        mod = cast(_ColabClientModule, import_module("colab_cli.client"))
     except ImportError as exc:
         raise ColabCliError("Stopping a session by endpoint requires the colab extra (`google-colab-cli`).") from exc
     client = mod.Client(mod.Prod(), auth.get_credentials(str(pathlib.Path.home() / ".colab-cli-oauth-config.json")))
@@ -203,14 +212,15 @@ def _process_drivemount_output(
     if urls := _URL_RE.findall(tail):
         last_url = urls[-1]
     if "Press Enter" in tail:
-        tail, reply = "", handler("Google Drive access confirmation needed.", last_url)
+        tail = ""
+        reply = handler("Google Drive access confirmation needed.", last_url)
         stdin.write((reply.rstrip("\r\n") + "\n").encode("utf-8"))
         stdin.flush()
     return tail, last_url
 
 
 def run_drivemount_interactive(
-    exe: str,
+    exe: str | list[str],
     session: str,
     handler: InteractivePromptHandler,
     *,
@@ -219,8 +229,15 @@ def run_drivemount_interactive(
     cancel_event: threading.Event | None = None,
 ) -> int:
     _raise_if_cancelled(cancel_event)
+    prefix = [exe] if isinstance(exe, str) else list(exe)
+    if (
+        len(prefix) == 1
+        and (prefix[0].lower().endswith((".cmd", ".bat")) or prefix[0] == "colab")
+        and importlib.util.find_spec("colab_cli") is not None
+    ):
+        prefix = [sys.executable, "-u", "-c", "import sys; from colab_cli.cli import main; sys.exit(main())"]
     proc = subprocess.Popen(
-        [exe, "drivemount", "-s", session],
+        [*prefix, "drivemount", "-s", session],
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -231,9 +248,12 @@ def run_drivemount_interactive(
     if proc.stdout is None or proc.stdin is None:
         stop_child(proc)
         raise ColabCliError("Failed to open pipes for interactive drivemount.")
-    stdin, stdout = proc.stdin, proc.stdout
+    stdin = proc.stdin
+    stdout = proc.stdout
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    tail, last_url, fd = "", cast("str | None", None), stdout.fileno()
+    tail = ""
+    last_url = cast("str | None", None)
+    fd = stdout.fileno()
     done_ev = _start_cancel_watcher(proc, cancel_event)
     try:
         while True:

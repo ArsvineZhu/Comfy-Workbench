@@ -1,6 +1,9 @@
 package domains_compute_test
 
 import (
+	"comfy-workbench/internal/adapter/visionworker"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
 	"context"
 	"encoding/json"
 	"image/color"
@@ -11,10 +14,6 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
-
-	"comfy-workbench/internal/adapter/visionworker"
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
 )
 
 func DefaultVWOpts() visionworker.Options {
@@ -29,8 +28,10 @@ func TestLoraVPredInvariantsAlphaMaskPrepareAuditCalibrateProposalsAndColabTrain
 	failIf(t, err != nil || proj.Summary.PredictionType != "vpred" || proj.Summary.Preset != "locon", "CreateProject vpred failed: %+v err=%v", proj, err)
 	_, err = st.trainSvc.CreateProject(ctx, auth.Access{}, contract.LoraCreateProjectInput{Name: "wai_eps", Preset: "lora", BaseModel: "waiIllustriousSDXL_v170.safetensors", PredictionType: "eps"})
 	mustOKf(t, err, "CreateProject eps: %v", err)
-	nightA, nightB := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 1024, 1024, color.NRGBA{R: 12, G: 18, B: 42, A: 255}, color.NRGBA{R: 20, G: 28, B: 58, A: 255}, "")), putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 1024, 1024, color.NRGBA{R: 13, G: 19, B: 43, A: 255}, color.NRGBA{R: 21, G: 29, B: 59, A: 255}, ""))
-	sunsetLow, maskBox := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 384, 384, color.NRGBA{R: 235, G: 120, B: 40, A: 255}, color.NRGBA{R: 245, G: 145, B: 50, A: 255}, "")), []contract.WatermarkRect{{X: 0.75, Y: 0.75, W: 0.25, H: 0.25, Confidence: 1.0}}
+	nightA := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 1024, 1024, color.NRGBA{R: 12, G: 18, B: 42, A: 255}, color.NRGBA{R: 20, G: 28, B: 58, A: 255}, ""))
+	nightB := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 1024, 1024, color.NRGBA{R: 13, G: 19, B: 43, A: 255}, color.NRGBA{R: 21, G: 29, B: 59, A: 255}, ""))
+	sunsetLow := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 384, 384, color.NRGBA{R: 235, G: 120, B: 40, A: 255}, color.NRGBA{R: 245, G: 145, B: 50, A: 255}, ""))
+	maskBox := []contract.WatermarkRect{{X: 0.75, Y: 0.75, W: 0.25, H: 0.25, Confidence: 1.0}}
 	_, err = st.trainSvc.BatchUpsertItems(ctx, auth.Access{}, contract.LoraBatchUpsertItemsInput{ProjectName: "noobai_char_vpred", Items: []contract.LoraItemSeed{{SHA256: nightA, GroupFolder: "outfit_a", CaptionOverride: "1girl, night, starry_sky, watermark, blue_eyes, solo", MaskRects: maskBox}, {SHA256: nightB, GroupFolder: "outfit_a", CaptionOverride: "arsvine_char, 1girl, night, starry_sky, blue_eyes, solo"}, {SHA256: sunsetLow, GroupFolder: "outfit_b", CaptionOverride: "arsvine_char, 1girl, sunset, golden_hour, warm_lighting, outdoors"}}})
 	mustOKf(t, err, "BatchUpsertItems: %v", err)
 	_, _ = st.trainSvc.BatchUpsertItems(ctx, auth.Access{}, contract.LoraBatchUpsertItemsInput{ProjectName: "wai_eps", Items: []contract.LoraItemSeed{{SHA256: nightB, CaptionOverride: "1girl, solo"}}})

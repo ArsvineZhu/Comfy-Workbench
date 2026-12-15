@@ -58,13 +58,15 @@ def query_gpu_info() -> tuple[str, int]:
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return "unknown", 0
-    best_name, best_mib = "unknown", 0
+    best_name = "unknown"
+    best_mib = 0
     for raw_line in out.splitlines():
         if "," in (line := raw_line.strip()):
             name_p, mib_p = line.rsplit(",", 1)
             with contextlib.suppress(ValueError):
                 if (mib := int(mib_p.strip())) > best_mib:
-                    best_name, best_mib = (name_p.strip() or "unknown"), mib
+                    best_name = name_p.strip() or "unknown"
+                    best_mib = mib
     return best_name, best_mib
 
 

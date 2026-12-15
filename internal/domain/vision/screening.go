@@ -26,7 +26,7 @@ func (s *Service) fastScreenFile(imgPath string) (contract.SafetyLevel, float64,
 		}
 		return contract.SafetyUnknown, 0, err
 	}
-	fastPrefs := s.cfg.Prefs().Vision.Nsfw.Fast
+	fastPrefs := s.cfg.Tuning().Vision.Nsfw.Fast
 	vocab, _ := s.loadNSFWVocabulary()
 	for _, metaText := range extractPNGTextChunks(raw) {
 		if lvl, sc := matchMetadataKeywords(metaText, vocab, fastPrefs.ExplicitScore, fastPrefs.SuggestiveScore); lvl != contract.SafetySafe {
@@ -38,13 +38,18 @@ func (s *Service) fastScreenFile(imgPath string) (contract.SafetyLevel, float64,
 		return contract.SafetySafe, 0.0, nil
 	}
 	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
+	w := b.Dx()
+	h := b.Dy()
 	if w <= 0 || h <= 0 {
 		return contract.SafetySafe, 0.0, nil
 	}
 	sampleSide := max(1, fastPrefs.SampleSide)
-	stepX, stepY := max(1, w/sampleSide), max(1, h/sampleSide)
-	tx0, tx1, ty0, ty1 := b.Min.X+(w>>2), b.Max.X-(w>>2), b.Min.Y+(h>>2), b.Max.Y-(h>>3)
+	stepX := max(1, w/sampleSide)
+	stepY := max(1, h/sampleSide)
+	tx0 := b.Min.X + (w >> 2)
+	tx1 := b.Max.X - (w >> 2)
+	ty0 := b.Min.Y + (h >> 2)
+	ty1 := b.Max.Y - (h >> 3)
 	var totalPx, skinPx, torsoTotal, torsoSkin int
 	for y := b.Min.Y; y < b.Max.Y; y += stepY {
 		for x := b.Min.X; x < b.Max.X; x += stepX {
@@ -162,7 +167,8 @@ func (s *Service) EvaluateNSFW(ctx context.Context, _ auth.Access, csvPath strin
 	reader := csv.NewReader(f)
 	reader.FieldsPerRecord = -1
 	report := contract.NsfwEvaluationReport{ExplicitThresh: s.cfg.Prefs().Vision.Nsfw.ExplicitThreshold}
-	baseDir, rowIdx := filepath.Dir(csvPath), 0
+	baseDir := filepath.Dir(csvPath)
+	rowIdx := 0
 	for {
 		rec, readErr := reader.Read()
 		if errors.Is(readErr, io.EOF) {
@@ -174,7 +180,8 @@ func (s *Service) EvaluateNSFW(ctx context.Context, _ auth.Access, csvPath strin
 		if len(rec) < 2 {
 			continue
 		}
-		target, labelRaw := strings.TrimSpace(rec[0]), strings.ToLower(strings.TrimSpace(rec[1]))
+		target := strings.TrimSpace(rec[0])
+		labelRaw := strings.ToLower(strings.TrimSpace(rec[1]))
 		if rowIdx == 0 && (labelRaw == "label" || labelRaw == "expected" || labelRaw == "nsfw") {
 			rowIdx++
 			continue

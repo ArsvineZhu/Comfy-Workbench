@@ -19,6 +19,8 @@ FORBIDDEN_FILENAMES = frozenset(
 FORBIDDEN_PATH_TOKENS = ("src-tauri", "cargo", "tauri")
 MAX_INITIAL_ENTRY_JS_BYTES = 650 * 1024
 _SCRIPT_SRC_RE = re.compile(r"""<script\b[^>]*?\bsrc=["']([^"']+)["']""", re.IGNORECASE)
+_STYLESHEET_LINK_RE = re.compile(r"""<link\b[^>]*?\brel=["']stylesheet["']""", re.IGNORECASE)
+_LAYER_ORDER_RE = re.compile(r"@layer\s+properties\s*,\s*theme\s*,\s*base\s*,\s*components\s*,\s*utilities\s*;")
 SECRET_CONTENT_RE = re.compile(
     r"\b(?:cw_ag_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,})\b"
 )
@@ -70,6 +72,12 @@ def _verify_staged_dist(stage_dir: Path) -> list[str]:
     idx_html = dist_dir / "index.html"
     if not idx_html.is_file() or idx_html.stat().st_size == 0:
         v.append("Staged dist/ directory is missing non-empty dist/index.html")
+    else:
+        html = idx_html.read_text(encoding="utf-8", errors="ignore")
+        stylesheet_match = _STYLESHEET_LINK_RE.search(html)
+        layer_match = _LAYER_ORDER_RE.search(html)
+        if stylesheet_match is not None and (layer_match is None or layer_match.start() > stylesheet_match.start()):
+            v.append("dist/index.html must declare CSS cascade layer order before stylesheet links")
     assets_dir = dist_dir / "assets"
     if assets_dir.is_dir():
         for js_path in _resolve_initial_entry_js_assets(dist_dir, assets_dir, idx_html):
@@ -80,7 +88,8 @@ def _verify_staged_dist(stage_dir: Path) -> list[str]:
                 )
         for css_path in sorted(assets_dir.glob("index-*.css")):
             css_text = css_path.read_text(encoding="utf-8", errors="ignore")
-            base_pos, comp_pos = css_text.find("@layer base"), css_text.find("@layer components")
+            base_pos = css_text.find("@layer base")
+            comp_pos = css_text.find("@layer components")
             has_order = bool(re.search(r"@layer\s+[^;{}]*\bbase\b[^;{}]*\bcomponents\b[^;{}]*;", css_text))
             if not has_order and base_pos >= 0 and comp_pos >= 0 and comp_pos < base_pos:
                 rel = css_path.relative_to(stage_dir).as_posix()
@@ -127,13 +136,19 @@ def verify_portable_dir(stage_dir: Path) -> list[str]:
         if not (stage_dir / b).is_file() or (stage_dir / b).stat().st_size == 0
     )
     v.extend(f"Required staged resource missing: {r}" for r in REQUIRED_RESOURCE_PATHS if not (stage_dir / r).is_file())
+    if (stage_dir / "python" / "workbench_worker").is_dir() and any(
+        (stage_dir / "runtime" / "python" / "Lib" / "site-packages").glob("workbench_worker*")
+    ):
+        v.append("Shadowed workbench_worker copy present under runtime/python/Lib/site-packages")
     v.extend(_verify_staged_dist(stage_dir))
     if not isinstance(raw_files := doc.get("files"), list):
         return [*v, "BUILD_MANIFEST.json 'files' must be a list"]
     expected: dict[str, tuple[int, str]] = {}
     for entry_obj in cast("list[object]", raw_files):
         e = cast("dict[str, object]", entry_obj) if isinstance(entry_obj, dict) else {}
-        rel, size, digest = e.get("path"), e.get("bytes"), e.get("sha256")
+        rel = e.get("path")
+        size = e.get("bytes")
+        digest = e.get("sha256")
         if (
             not isinstance(rel, str)
             or not isinstance(size, int)

@@ -36,7 +36,9 @@ def _threshold(value: object) -> float:
 
 class TagCatalog:
     def __init__(self, tags: tuple[str, ...], categories: tuple[_Category, ...]) -> None:
-        self._tags, self._categories, self.num_classes = tags, categories, len(tags)
+        self._tags = tags
+        self._categories = categories
+        self.num_classes = len(tags)
 
     @classmethod
     def load(cls, config_path: Path, *, num_classes: int | None = None) -> TagCatalog:
@@ -45,7 +47,9 @@ class TagCatalog:
         if not isinstance(data := json.loads(config_path.read_text(encoding="utf-8")), dict):
             raise ValueError("Expected a PixAI tag configuration object.")
         cfg = cast("dict[str, object]", data)
-        tags, splits, thresholds = cfg.get("tags"), cfg.get("tags_split"), cfg.get("category_best_threshold")
+        tags = cfg.get("tags")
+        splits = cfg.get("tags_split")
+        thresholds = cfg.get("category_best_threshold")
         if not isinstance(tags, list) or not tags:
             raise ValueError("Expected non-empty PixAI tag list.")
         labels = cast("list[object]", tags)
@@ -56,11 +60,15 @@ class TagCatalog:
             raise ValueError("PixAI tags must be strings.")
         if not isinstance(splits, list) or not isinstance(thresholds, dict):
             raise ValueError("Expected PixAI category splits and thresholds.")
-        cat_th, cats, off, seen = cast("dict[str, object]", thresholds), list[_Category](), 0, set[str]()
+        cat_th = cast("dict[str, object]", thresholds)
+        cats = list[_Category]()
+        off = 0
+        seen = set[str]()
         for grp in cast("list[object]", splits):
             if not isinstance(grp, list) or len(pair := cast("list[object]", grp)) != 2:
                 raise ValueError("Each PixAI category split must contain a name and a count.")
-            name, cnt = pair[0], pair[1]
+            name = pair[0]
+            cnt = pair[1]
             if not isinstance(name, str) or name in seen or type(cnt) is not int or cnt <= 0:
                 raise ValueError("Expected unique PixAI category names and positive tag counts.")
             cats.append(_Category(name, off, off + cnt, _threshold(cat_th.get(name))))
@@ -77,7 +85,9 @@ class TagCatalog:
         raw_threshold: float,
         general_threshold: float,
     ) -> dict[str, dict[str, float]]:
-        raw_c, gen_c, scores = _threshold(raw_threshold), _threshold(general_threshold), np.asarray(probabilities)
+        raw_c = _threshold(raw_threshold)
+        gen_c = _threshold(general_threshold)
+        scores = np.asarray(probabilities)
         if scores.shape != (self.num_classes,):
             raise ValueError(f"Expected {self.num_classes} PixAI tag scores.")
         if not np.isfinite(scores).all() or (scores < 0).any() or (scores > 1).any():
@@ -94,13 +104,15 @@ class TagCatalog:
 
 
 def preprocess_pixai_image(image: Image.Image, *, input_side: int) -> NDArray[np.float32]:
-    rgba = ImageOps.exif_transpose(image).convert("RGBA")
+    rgba = (ImageOps.exif_transpose(image) or image).convert("RGBA")
     rgb = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
     if min(rgb.width, rgb.height, input_side) <= 0:
         raise ValueError("PixAI image and tensor dimensions must be positive.")
     sc = min(input_side / rgb.width, input_side / rgb.height)
-    w, h = min(input_side, max(1, math.floor(rgb.width * sc))), min(input_side, max(1, math.floor(rgb.height * sc)))
-    left, top = (input_side - w) // 2, (input_side - h) // 2
+    w = min(input_side, max(1, math.floor(rgb.width * sc)))
+    h = min(input_side, max(1, math.floor(rgb.height * sc)))
+    left = (input_side - w) // 2
+    top = (input_side - h) // 2
     if (w, h) == rgb.size:
         px = np.asarray(rgb, dtype=np.float32)
     else:
@@ -165,12 +177,11 @@ class PixaiOnnxTagger:
                 graph_optimization="all",
             )
         else:
-            self._session, self.providers_used = session, session.get_providers()
-        self.input_side, self.num_classes, self._lock = (
-            _resolve_input_side(self._session.get_inputs(), input_side),
-            self._catalog.num_classes,
-            Lock(),
-        )
+            self._session = session
+            self.providers_used = session.get_providers()
+        self.input_side = _resolve_input_side(self._session.get_inputs(), input_side)
+        self.num_classes = self._catalog.num_classes
+        self._lock = Lock()
         _validate_output_classes(self._session.get_outputs(), self.num_classes)
 
     def tag(self, image: Image.Image, *, raw_threshold: float, general_threshold: float) -> dict[str, dict[str, float]]:

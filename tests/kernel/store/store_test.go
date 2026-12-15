@@ -2,6 +2,9 @@ package store_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/store"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -14,17 +17,14 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/store"
 )
 
 func TestNewSchemaValidationAndDeterministicFingerprint(t *testing.T) {
 	invalidCases := []struct {
 		name      string
 		fragments []store.Fragment
-	}{{name: "unregistered table in DDL", fragments: []store.Fragment{{Owner: "studio", DDL: `CREATE TABLE collections (id TEXT PRIMARY KEY); CREATE TABLE orphan (id TEXT PRIMARY KEY);`, Tables: map[string]store.DataClass{"collections": store.ClassUser}}}},
+	}{
+		{name: "unregistered table in DDL", fragments: []store.Fragment{{Owner: "studio", DDL: `CREATE TABLE collections (id TEXT PRIMARY KEY); CREATE TABLE orphan (id TEXT PRIMARY KEY);`, Tables: map[string]store.DataClass{"collections": store.ClassUser}}}},
 		{name: "registered table missing from DDL", fragments: []store.Fragment{{Owner: "studio", DDL: `CREATE TABLE collections (id TEXT PRIMARY KEY);`, Tables: map[string]store.DataClass{"collections": store.ClassUser, "phantom": store.ClassWorking}}}},
 		{name: "duplicate table across fragments", fragments: []store.Fragment{{Owner: "studio", DDL: `CREATE TABLE shared_tbl (id TEXT PRIMARY KEY);`, Tables: map[string]store.DataClass{"shared_tbl": store.ClassUser}}, {Owner: "lora", DDL: `CREATE TABLE SHARED_TBL (id TEXT PRIMARY KEY);`, Tables: map[string]store.DataClass{"SHARED_TBL": store.ClassUser}}}},
 		{name: "IF NOT EXISTS on table rejected", fragments: []store.Fragment{{Owner: "studio", DDL: `CREATE TABLE IF NOT EXISTS collections (id TEXT PRIMARY KEY);`, Tables: map[string]store.DataClass{"collections": store.ClassUser}}}},
@@ -64,7 +64,8 @@ func TestNewSchemaValidationAndDeterministicFingerprint(t *testing.T) {
 	mustOKf(t, err, "NewSchema(fA1, fB1): %v", err)
 	failIf(t, len(s1.ExpectedFingerprint()) != 64, "unexpected fingerprint %q", s1.ExpectedFingerprint())
 	failIf(t, len(s1.Fragments()) != 2, "len(Fragments()) = %d, want 2", len(s1.Fragments()))
-	fA2, fB2 := store.Fragment{Owner: "studio", DDL: "create   table   COLLECTIONS(id text primary key,   title text not null);\ncreate index IDX_COLLECTIONS_TITLE on collections(title);", Tables: map[string]store.DataClass{"collections": store.ClassUser}}, store.Fragment{
+	fA2 := store.Fragment{Owner: "studio", DDL: "create   table   COLLECTIONS(id text primary key,   title text not null);\ncreate index IDX_COLLECTIONS_TITLE on collections(title);", Tables: map[string]store.DataClass{"collections": store.ClassUser}}
+	fB2 := store.Fragment{
 		Owner:  "work",
 		DDL:    "/* jobs */ create table jobs( id text primary key , status text not null );",
 		Tables: map[string]store.DataClass{"jobs": store.ClassDerived},
@@ -90,7 +91,8 @@ func TestOpenReadWriteIsolationRollbackAndMismatch(t *testing.T) {
 		},
 	)
 	mustOKf(t, err, "NewSchema: %v", err)
-	dbPath, limits := filepath.Join(t.TempDir(), "workbench.sqlite"), store.Limits{ReadPoolSize: 4, BusyTimeout: 3 * time.Second}
+	dbPath := filepath.Join(t.TempDir(), "workbench.sqlite")
+	limits := store.Limits{ReadPoolSize: 4, BusyTimeout: 3 * time.Second}
 	db, wp, err := store.Open(dbPath, schemaV1, limits)
 	mustOKf(t, err, "Open initial: %v", err)
 	failIf(t, db.Fingerprint() != schemaV1.ExpectedFingerprint(), "db.Fingerprint() = %s, want %s", db.Fingerprint(), schemaV1.ExpectedFingerprint())
@@ -283,12 +285,14 @@ func mustOKf(t testing.TB, err error, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {

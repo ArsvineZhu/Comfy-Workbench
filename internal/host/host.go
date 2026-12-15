@@ -43,12 +43,14 @@ type DomainModule interface {
 	SchemaFragments() []store.Fragment
 	Wire(rt *Runtime) error
 }
+
 type Options struct {
 	DataDir, LocalConfigPath, RepoRoot string
 	EphemeralSecrets                   bool
 	Modules                            []DomainModule
 	Screenshot                         catalog.ScreenshotFunc
 }
+
 type Host struct {
 	rt          *Runtime
 	lock        io.Closer
@@ -61,14 +63,22 @@ type Host struct {
 	closeErr    error
 }
 
-func (h *Host) DataDir() string           { return h.rt.DataDir }
-func (h *Host) PipePath() string          { return h.pipePath }
-func (h *Host) Runtime() *Runtime         { return h.rt }
+func (h *Host) DataDir() string { return h.rt.DataDir }
+
+func (h *Host) PipePath() string { return h.pipePath }
+
+func (h *Host) Runtime() *Runtime { return h.rt }
+
 func (h *Host) Catalog() *catalog.Catalog { return h.rt.Catalog }
-func (h *Host) Auth() *auth.Service       { return h.rt.Auth }
-func (h *Host) Work() *work.Engine        { return h.rt.Work }
-func (h *Host) Config() *config.Handle    { return h.rt.Config }
-func (h *Host) Stream() *diag.Stream      { return h.rt.Stream }
+
+func (h *Host) Auth() *auth.Service { return h.rt.Auth }
+
+func (h *Host) Work() *work.Engine { return h.rt.Work }
+
+func (h *Host) Config() *config.Handle { return h.rt.Config }
+
+func (h *Host) Stream() *diag.Stream { return h.rt.Stream }
+
 func (h *Host) Status(ctx context.Context) (contract.HostStatus, error) {
 	var st contract.HostStatus
 	raw, err := h.Catalog().Dispatch(ctx, auth.OwnerCaller(), "ui", "status", nil)
@@ -77,6 +87,7 @@ func (h *Host) Status(ctx context.Context) (contract.HostStatus, error) {
 	}
 	return st, json.Unmarshal(raw, &st)
 }
+
 func (h *Host) Shutdown(ctx context.Context) error {
 	h.closeOnce.Do(func() {
 		if h.pipeLn != nil {

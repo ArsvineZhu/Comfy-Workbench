@@ -1,5 +1,9 @@
 import type {
-  ControlField, ModelBinding, PromptCollection, PromptScene, SceneWorkflowState,
+  ControlField,
+  ModelBinding,
+  PromptCollection,
+  PromptScene,
+  SceneWorkflowState,
 } from "@comfy-workbench/protocol";
 import { updateSceneInCollection } from "./studioDocument";
 
@@ -57,12 +61,54 @@ export function groupWorkflowControls(
   }));
 }
 
-export function formatControlLabel(field: ControlField): string {
-  const title = field.nodeTitle.trim();
-  const input = field.inputName.trim();
-  if (!title) return input || field.key;
-  if (!input || title.toLowerCase().includes(input.toLowerCase())) return title;
-  return `${title} · ${input}`;
+export function formatControlLabel(
+  field: ControlField,
+  locale: "zh-CN" | "en-US" = "zh-CN",
+): string {
+  const primary = locale === "en-US" ? field.labelEn : field.label;
+  const fallback = locale === "en-US" ? field.label : field.labelEn;
+  const cleaned = primary?.trim() || fallback?.trim() || field.nodeTitle.trim();
+  return cleaned || field.inputName.trim() || field.key;
+}
+
+export function formatControlTooltip(
+  field: ControlField,
+  locale: "zh-CN" | "en-US" = "zh-CN",
+): string {
+  const parts: string[] = [];
+  const counterpart = locale === "en-US" ? field.label?.trim() : field.labelEn?.trim();
+  const shown = formatControlLabel(field, locale);
+  if (counterpart && counterpart !== shown) {
+    parts.push(counterpart);
+  }
+  const techId = field.bindingKey
+    ? `${field.bindingKey} · ${field.key}`
+    : `${field.nodeId}:${field.inputName}`;
+  parts.push(techId);
+  if (field.default !== undefined && field.default !== null && field.default !== "") {
+    const defText =
+      typeof field.default === "object" ? JSON.stringify(field.default) : String(field.default);
+    parts.push(locale === "en-US" ? `Default: ${defText}` : `默认值: ${defText}`);
+  }
+  return parts.join("\n");
+}
+
+export function isControlDisabledByToggle(
+  field: ControlField,
+  controls: readonly ControlField[],
+  effectiveControls: Record<string, unknown> | undefined,
+  collection: PromptCollection | null,
+  scene: PromptScene | null,
+): boolean {
+  if (!field.enabledBy) return false;
+  const toggleField = controls.find((c) => c.key === field.enabledBy);
+  if (toggleField) {
+    return (
+      resolveControlEffectiveValue(toggleField, effectiveControls, collection, scene) === false
+    );
+  }
+  const raw = effectiveControls?.[field.enabledBy];
+  return raw === false;
 }
 
 export function findWorkflowControl(
@@ -214,7 +260,10 @@ function updateModelBindingFromPatch(
     } else if (bKey === "characterLora") {
       const str = String(val ?? "").trim();
       if (str && str !== "None") {
-        next = { ...next, characterLora: { name: str, strength: next.characterLora?.strength ?? 1.0 } };
+        next = {
+          ...next,
+          characterLora: { name: str, strength: next.characterLora?.strength ?? 1.0 },
+        };
       } else {
         const { characterLora: _removed, ...rest } = next;
         next = rest;
@@ -274,7 +323,9 @@ export function promoteSceneControlToCollection(
   const scene = collection.scenes.find((s) => s.id === sceneId);
   if (!scene) return collection;
   const field = findWorkflowControl(controls, key);
-  const candidateKeys = [key, field?.bindingKey, field?.inputName].filter((k): k is string => Boolean(k));
+  const candidateKeys = [key, field?.bindingKey, field?.inputName].filter((k): k is string =>
+    Boolean(k),
+  );
   let promotedVal: unknown;
   for (const k of candidateKeys) {
     if (scene.workflow.overrides && k in scene.workflow.overrides) {
@@ -308,7 +359,9 @@ export function resetControlOverrideAtLayer(
   layer: ControlLayerScope,
 ): PromptCollection {
   const field = findWorkflowControl(controls, key);
-  const candidateKeys = [key, field?.bindingKey, field?.inputName].filter((k): k is string => Boolean(k));
+  const candidateKeys = [key, field?.bindingKey, field?.inputName].filter((k): k is string =>
+    Boolean(k),
+  );
   const clearPatch: Record<string, unknown> = {};
   const clearAssets: Record<string, null> = {};
   for (const k of candidateKeys) {
@@ -356,16 +409,4 @@ export function buildSamplingDefaultsPatch(
     }
   }
   return patch;
-}
-
-export async function readFileAsBase64(file: File): Promise<string> {
-  const buffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const slice = bytes.subarray(offset, offset + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
 }

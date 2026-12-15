@@ -7,15 +7,18 @@ from pathlib import Path
 from typing import IO, Any, cast
 
 from . import rpc as r
-from .colab import cloud_vision, kernel, remote_io, runner, sdk_adapter
+from .colab import cloud_comfy, cloud_lora, cloud_vision, kernel, remote_io, runner, sdk_adapter
 
 
 class _OAuthFlowStore:
     def __init__(self, *, ttl_s: float = 600.0) -> None:
-        self._ttl_s, self._lock, self._pending = ttl_s, threading.Lock(), dict[str, tuple[Any, float]]()
+        self._ttl_s = ttl_s
+        self._lock = threading.Lock()
+        self._pending: dict[str, tuple[Any, float]] = {}
 
     def put(self, flow: Any) -> str:
-        fid, now = uuid.uuid4().hex[:16], time.monotonic()
+        fid = uuid.uuid4().hex[:16]
+        now = time.monotonic()
         with self._lock:
             for k in [k for k, (_, exp) in self._pending.items() if exp <= now]:
                 self._pending.pop(k, None)
@@ -51,6 +54,30 @@ def _parse_str_dict(raw: object, field: str) -> dict[str, str] | None:
     return {cast("str", k): cast("str", v) for k, v in d.items()}
 
 
+def _parse_str_list(raw: object, field: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _bad(f"Parameter '{field}' must be a list of strings.")
+    items = cast("list[object]", raw)
+    if not all(isinstance(x, str) for x in items):
+        raise _bad(f"Parameter '{field}' entries must be strings.")
+    return [cast("str", x) for x in items]
+
+
+def _parse_obj_dict_list(raw: object, field: str) -> list[dict[str, object]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _bad(f"Parameter '{field}' must be a list of objects.")
+    out: list[dict[str, object]] = []
+    for item in cast("list[object]", raw):
+        if not isinstance(item, dict):
+            raise _bad(f"Parameter '{field}' entries must be objects.")
+        out.append({str(k): v for k, v in cast("dict[object, object]", item).items()})
+    return out
+
+
 def _parse_existing_parts(raw: object) -> dict[str, int] | set[str] | None:
     if raw is None:
         return None
@@ -73,7 +100,8 @@ def _parse_vision_items(raw_items: list[object]) -> list[tuple[str, Path]]:
         if not isinstance(entry, dict):
             raise _bad("Each item must be an object.")
         tbl = {str(k): v for k, v in cast("dict[object, object]", entry).items()}
-        if not (img := Path(r.require_str(tbl, "imagePath"))).is_file():
+        img = Path(r.require_str(tbl, "imagePath"))
+        if not img.is_file():
             raise _bad(f"Image not found: {img}")
         items.append((r.require_str(tbl, "id"), img))
     return items
@@ -117,7 +145,9 @@ class _ColabRpcHandlers:
         return {"flowId": self._flows.put(flow), "authUrl": auth_url}
 
     def auth_complete(self, p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
-        sdk_adapter.complete_oauth_flow(self._flows.pop(r.require_str(p, "flowId")), r.require_str(p, "code").strip())
+        flow = self._flows.pop(r.require_str(p, "flowId"))
+        code = r.require_str(p, "code").strip()
+        sdk_adapter.complete_oauth_flow(flow, code)
         return {"ok": True}
 
     def auth_logout(self, _p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
@@ -130,8 +160,10 @@ class _ColabRpcHandlers:
         return {"sessions": [s.to_dict() for s in runner.list_sessions(query_timeout=qt, cancel_event=ctx.cancelled)]}
 
     def sessions_create(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        name, gpu = r.require_str(p, "session"), r.optional_str(p, "gpu")
-        at, qt = r.require_float(p, "assignTimeout", min_value=0.1), r.require_float(p, "queryTimeout", min_value=0.1)
+        name = r.require_str(p, "session")
+        gpu = r.optional_str(p, "gpu")
+        at = r.require_float(p, "assignTimeout", min_value=0.1)
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
         runner.create_session(
             name,
             assign_timeout=at,
@@ -139,6 +171,7 @@ class _ColabRpcHandlers:
             retries=r.optional_int_none(p, "retries", min_value=0),
             cancel_event=ctx.cancelled,
             on_output=lambda ln: ctx.output(ln, stream="stdout"),
+            on_heartbeat=lambda: ctx.progress("assign", 0, 0, "waiting for Colab runtime assignment..."),
         )
         var = "GPU" if (gpu and gpu.upper() != "CPU") else "DEFAULT"
         fb = runner.SessionInfo(name, "", (gpu or "CPU").upper(), "STANDARD", var)
@@ -149,10 +182,12 @@ class _ColabRpcHandlers:
         return {"session": matched.to_dict()}
 
     def sessions_stop(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        name, ep = r.optional_str(p, "session"), r.optional_str(p, "endpoint")
+        name = r.optional_str(p, "session")
+        ep = r.optional_str(p, "endpoint")
         if name is None and ep is None:
             raise _bad("Either 'session' or 'endpoint' must be provided.")
-        vt, qt = r.require_float(p, "verifyTimeoutS", min_value=0.1), r.require_float(p, "queryTimeout", min_value=0.1)
+        vt = r.require_float(p, "verifyTimeoutS", min_value=0.1)
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
         tracked = r.optional_bool(p, "isTracked", name is not None)
         runner.stop_session_verified(
             name=name or runner.UNTRACKED_SESSION_NAME,
@@ -165,35 +200,36 @@ class _ColabRpcHandlers:
         return {"stopped": True}
 
     def sessions_usage(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        return runner.get_usage(
-            query_timeout=r.require_float(p, "queryTimeout", min_value=0.1), cancel_event=ctx.cancelled
-        ).to_dict()
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        return runner.get_usage(query_timeout=qt, cancel_event=ctx.cancelled).to_dict()
 
     def drive_check(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
-        return {
-            "mounted": runner.check_drive_mounted(
-                r.require_str(p, "session"), r.require_str(p, "driveRoot"), query_timeout=qt, cancel_event=ctx.cancelled
-            )
-        }
+        mounted = runner.check_drive_mounted(
+            r.require_str(p, "session"),
+            r.require_str(p, "driveRoot"),
+            query_timeout=qt,
+            cancel_event=ctx.cancelled,
+        )
+        return {"mounted": mounted}
 
     def drive_mount(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        session, drive_root = r.require_str(p, "session"), r.require_str(p, "driveRoot")
-        qt, pt = (
-            r.require_float(p, "queryTimeout", min_value=0.1),
-            r.optional_float_none(p, "promptTimeoutS", min_value=0.1) or 300.0,
-        )
+        session = r.require_str(p, "session")
+        drive_root = r.require_str(p, "driveRoot")
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        pt = r.optional_float_none(p, "promptTimeoutS", min_value=0.1) or 300.0
         seq = 0
 
         def _prompt(msg: str, url: str | None) -> str:
             nonlocal seq
             seq += 1
-            body = f"{msg}\n{url}" if (url and url not in msg) else msg
             return ctx.prompt(
                 f"colab_drivemount_auth:{ctx.request_id}:{seq}",
                 title="Google Drive Authorization",
-                message=body,
+                message=msg,
                 secret=False,
+                confirm_only=True,
+                url=url,
                 timeout_s=pt,
             )
 
@@ -208,8 +244,10 @@ class _ColabRpcHandlers:
         return {"mounted": True}
 
     def exec_script(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        st, qt = r.optional_bool(p, "stream", True), r.optional_float_none(p, "queryTimeout", min_value=0.1)
-        tm, mr = r.optional_float(p, "timeoutS", 0.0), r.optional_int(p, "maxRetries", 2)
+        st = r.optional_bool(p, "stream", True)
+        qt = r.optional_float_none(p, "queryTimeout", min_value=0.1)
+        tm = r.optional_float(p, "timeoutS", 0.0)
+        mr = r.optional_int(p, "maxRetries", 2)
 
         def _out_cb(ln: str) -> None:
             ctx.output(ln, stream="stdout")
@@ -223,20 +261,154 @@ class _ColabRpcHandlers:
             max_retries=mr,
             stream=st,
             on_output=_out_cb if st else None,
+            on_heartbeat=lambda: ctx.progress("exec", 0, 0),
             cancel_event=ctx.cancelled,
         )
         return {"exitCode": rc, "output": out}
 
+    def stage_models(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+        session = r.require_str(p, "session")
+        profile = r.require_str(p, "profile")
+        drive_root = r.require_str(p, "driveRoot")
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        include_loras = r.optional_bool(p, "includeDriveLoras", False)
+        remote_port = r.optional_int_none(p, "remotePort", min_value=1, max_value=65535) or 8188
+        stream = r.optional_bool(p, "stream", True)
+        force_setup = r.optional_bool(p, "forceSetup", False)
+        models = _parse_obj_dict_list(p.get("models"), "models")
+        raw_tuning = p.get("tuning")
+        tuning: dict[str, object] | None = None
+        if raw_tuning is not None:
+            if not isinstance(raw_tuning, dict):
+                raise _bad("Parameter 'tuning' must be an object.")
+            tuning = {str(k): v for k, v in cast("dict[object, object]", raw_tuning).items()}
+        return cloud_comfy.stage_models(
+            session,
+            profile=profile,
+            include_drive_loras=include_loras,
+            drive_root=drive_root,
+            models=models,
+            remote_port=remote_port,
+            tuning=tuning,
+            force_setup=force_setup,
+            query_timeout=qt,
+            stream=stream,
+            on_output=(lambda ln: ctx.output(ln, stream="stdout")) if stream else None,
+            cancel_event=ctx.cancelled,
+        )
+
+    def sync_share_url(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+        session = r.require_str(p, "session")
+        share_url = r.require_str(p, "shareUrl")
+        drive_root = r.require_str(p, "driveRoot")
+        dest_subdir = r.optional_str(p, "destSubdir") or "models/loras"
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        stream = r.optional_bool(p, "stream", True)
+        return cloud_comfy.sync_share_url(
+            session,
+            share_url=share_url,
+            drive_root=drive_root,
+            dest_subdir=dest_subdir,
+            query_timeout=qt,
+            stream=stream,
+            on_output=(lambda ln: ctx.output(ln, stream="stdout")) if stream else None,
+            cancel_event=ctx.cancelled,
+        )
+
+    def lora_readiness(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+        session = r.require_str(p, "session")
+        project_name = r.require_str(p, "projectName")
+        base_model = r.require_str(p, "baseModel")
+        drive_root = r.require_str(p, "driveRoot")
+        lora_root = r.optional_str(p, "loraRoot") or str(Path(drive_root) / "LoRA_Projects")
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        return cloud_lora.lora_readiness(
+            session,
+            project_name=project_name,
+            base_model=base_model,
+            drive_root=drive_root,
+            lora_root=lora_root,
+            query_timeout=qt,
+            cancel_event=ctx.cancelled,
+        )
+
+    def lora_fetch_models(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+        session = r.require_str(p, "session")
+        project_name = r.require_str(p, "projectName")
+        drive_root = r.require_str(p, "driveRoot")
+        raw_models = p.get("models")
+        if not isinstance(raw_models, list) or not raw_models:
+            raise _bad("Parameter 'models' must be a non-empty list.")
+        verify_sha = r.optional_bool(p, "verifyExistingSha256", False)
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        stream = r.optional_bool(p, "stream", True)
+        return cloud_lora.lora_fetch_models(
+            session,
+            project_name=project_name,
+            drive_root=drive_root,
+            models=cast("list[object]", raw_models),
+            verify_existing_sha256=verify_sha,
+            query_timeout=qt,
+            stream=stream,
+            on_output=(lambda ln: ctx.output(ln, stream="stdout")) if stream else None,
+            cancel_event=ctx.cancelled,
+        )
+
+    def lora_train_start(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+        session = r.require_str(p, "session")
+        project_name = r.require_str(p, "projectName")
+        base_model = r.require_str(p, "baseModel")
+        archive_path = r.require_str(p, "archivePath")
+        drive_root = r.require_str(p, "driveRoot")
+        lora_root = r.require_str(p, "loraRoot")
+        part_paths = _parse_str_list(p.get("partPaths"), "partPaths")
+        resume = r.optional_bool(p, "resume", False)
+        min_free_vram = r.optional_int_none(p, "minFreeVramMib", min_value=1) or 14000
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        stream = r.optional_bool(p, "stream", True)
+        return cloud_lora.lora_train_start(
+            session,
+            project_name=project_name,
+            base_model=base_model,
+            archive_path=archive_path,
+            part_paths=part_paths,
+            drive_root=drive_root,
+            lora_root=lora_root,
+            resume=resume,
+            min_free_vram_mib=min_free_vram,
+            model_url=r.optional_str(p, "modelUrl"),
+            model_sha256=r.optional_str(p, "modelSha256"),
+            query_timeout=qt,
+            stream=stream,
+            on_output=(lambda ln: ctx.output(ln, stream="stdout")) if stream else None,
+            cancel_event=ctx.cancelled,
+        )
+
+    def lora_train_sync(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+        session = r.require_str(p, "session")
+        project_name = r.require_str(p, "projectName")
+        lora_root = r.require_str(p, "loraRoot")
+        tail_lines = r.optional_int_none(p, "tailLines", min_value=1) or 80
+        qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        return cloud_lora.lora_train_sync(
+            session,
+            project_name=project_name,
+            lora_root=lora_root,
+            tail_lines=tail_lines,
+            query_timeout=qt,
+            cancel_event=ctx.cancelled,
+        )
+
     def upload_chunked(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        session, local_path = r.require_str(p, "session"), Path(r.require_str(p, "localPath"))
+        session = r.require_str(p, "session")
+        local_path = Path(r.require_str(p, "localPath"))
         if not local_path.is_file():
             raise _bad(f"Upload file not found: {local_path}")
         pkey = "partBytes" if ("uploadPartBytes" not in p and "partBytes" in p) else "uploadPartBytes"
-        ssh_p = Path(sr) if (sr := r.optional_str(p, "sshKeyPath")) else None
-        ut, ex = (
-            r.optional_float_none(p, "uploadTimeoutS", min_value=0.1),
-            _parse_existing_parts(p.get("existingParts")),
-        )
+        ssh_raw = r.optional_str(p, "sshKeyPath")
+        ssh_p = Path(ssh_raw) if ssh_raw else None
+        ut = r.optional_float_none(p, "uploadTimeoutS", min_value=0.1)
+        ex = _parse_existing_parts(p.get("existingParts"))
         parts, used_ssh = remote_io.upload_chunked_or_ssh(
             session,
             local_path,
@@ -288,12 +460,14 @@ class _ColabRpcHandlers:
         return {"kernelId": kid, "output": out}
 
     def vision_batch(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        raw_items, raw_specs = p.get("items"), p.get("modelSpecs")
+        raw_items = p.get("items")
+        raw_specs = p.get("modelSpecs")
         if not isinstance(raw_items, list) or not isinstance(raw_specs, dict):
             raise _bad("Parameters 'items' (list) and 'modelSpecs' (object) are required.")
         items = _parse_vision_items(cast("list[object]", raw_items))
         specs = _parse_vision_model_specs(cast("dict[object, object]", raw_specs))
-        wp, out_dir = r.optional_bool(p, "withPalette", False), r.optional_str(p, "outputMaskDir")
+        wp = r.optional_bool(p, "withPalette", False)
+        out_dir = r.optional_str(p, "outputMaskDir")
         th = (
             r.require_float(p, "threshold", min_value=0.0, max_value=1.0)
             if wp
@@ -327,13 +501,12 @@ class _ColabRpcHandlers:
         return {"session": sess, "results": res}
 
     def clear_ssh_sessions(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-        return {
-            "cleared": remote_io.clear_remote_ssh_sessions(
-                r.require_str(p, "session"),
-                query_timeout=r.require_float(p, "queryTimeout", min_value=0.1),
-                cancel_event=ctx.cancelled,
-            )
-        }
+        cleared = remote_io.clear_remote_ssh_sessions(
+            r.require_str(p, "session"),
+            query_timeout=r.require_float(p, "queryTimeout", min_value=0.1),
+            cancel_event=ctx.cancelled,
+        )
+        return {"cleared": cleared}
 
 
 def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | None = None) -> r.JsonRpcServer:
@@ -352,6 +525,12 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
         ("colab.drive.check", handlers.drive_check),
         ("colab.drive.mount", handlers.drive_mount),
         ("colab.exec", handlers.exec_script),
+        ("colab.stage_models", handlers.stage_models),
+        ("colab.sync_share_url", handlers.sync_share_url),
+        ("colab.lora.readiness", handlers.lora_readiness),
+        ("colab.lora.fetch_models", handlers.lora_fetch_models),
+        ("colab.lora.train_start", handlers.lora_train_start),
+        ("colab.lora.train_sync", handlers.lora_train_sync),
         ("colab.upload_chunked", handlers.upload_chunked),
         ("colab.kernel.list", handlers.kernel_list),
         ("colab.kernel.delete", handlers.kernel_delete),

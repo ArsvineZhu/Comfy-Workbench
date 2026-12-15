@@ -26,12 +26,36 @@ type LocalComfySpec struct {
 	CancelGrace time.Duration
 	StderrLimit int
 }
+
 type LocalComfy struct {
 	baseURL string
 	cancel  context.CancelFunc
 	proc    *external.Proc
 	mu      sync.Mutex
 	stopped bool
+}
+
+func ensureUTF8PythonEnv(base []string) []string {
+	out := make([]string, 0, len(base)+2)
+	hasUTF8 := false
+	hasIOEnc := false
+	for _, entry := range base {
+		upper := strings.ToUpper(entry)
+		if strings.HasPrefix(upper, "PYTHONUTF8=") {
+			hasUTF8 = true
+		}
+		if strings.HasPrefix(upper, "PYTHONIOENCODING=") {
+			hasIOEnc = true
+		}
+		out = append(out, entry)
+	}
+	if !hasUTF8 {
+		out = append(out, "PYTHONUTF8=1")
+	}
+	if !hasIOEnc {
+		out = append(out, "PYTHONIOENCODING=utf-8")
+	}
+	return out
 }
 
 func StartLocalComfy(ctx context.Context, spec LocalComfySpec) (*LocalComfy, error) {
@@ -44,15 +68,28 @@ func StartLocalComfy(ctx context.Context, spec LocalComfySpec) (*LocalComfy, err
 	}
 	args := append([]string{spec.MainPath, "--listen", host, "--port", strconv.Itoa(spec.Port)}, spec.ExtraArgs...)
 	procCtx, cancel := context.WithCancel(ctx)
-	proc, err := external.StartProc(procCtx, external.ProcSpec{Path: spec.PythonPath, Args: args, Dir: spec.WorkDir, Env: append([]string(nil), spec.Env...), Grace: spec.CancelGrace, StderrLimit: spec.StderrLimit})
+	proc, err := external.StartProc(procCtx, external.ProcSpec{
+		Path:        spec.PythonPath,
+		Args:        args,
+		Dir:         spec.WorkDir,
+		Env:         ensureUTF8PythonEnv(spec.Env),
+		Grace:       spec.CancelGrace,
+		StderrLimit: spec.StderrLimit,
+	})
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	return &LocalComfy{baseURL: fmt.Sprintf("http://%s:%d", host, spec.Port), cancel: cancel, proc: proc}, nil
+	return &LocalComfy{
+		baseURL: fmt.Sprintf("http://%s:%d", host, spec.Port),
+		cancel:  cancel,
+		proc:    proc,
+	}, nil
 }
+
 func (l *LocalComfy) BaseURL() string { return l.baseURL }
-func (l *LocalComfy) PID() int        { return l.proc.PID() }
+
+func (l *LocalComfy) PID() int { return l.proc.PID() }
 
 func (l *LocalComfy) Running() bool {
 	select {
@@ -62,6 +99,7 @@ func (l *LocalComfy) Running() bool {
 		return true
 	}
 }
+
 func (l *LocalComfy) Stop() error {
 	l.mu.Lock()
 	if l.stopped {
@@ -81,17 +119,20 @@ type ProberOptions struct {
 	ConnectTimeout time.Duration
 	StderrLimit    int
 }
+
 type EndpointProbe struct {
 	Online       bool
 	GpuName      string
 	VramUsedMiB  int
 	VramTotalMiB int
 }
+
 type HostProbe struct {
 	LocalGpuAvailable bool
 	DriverRelease     string
 	PythonReady       bool
 }
+
 type Prober struct {
 	httpClient *http.Client
 	opts       ProberOptions
@@ -99,10 +140,15 @@ type Prober struct {
 
 func NewProber(opts ProberOptions) *Prober {
 	return &Prober{
-		httpClient: external.NewHTTP(external.PolicyLoopback, external.HTTPOptions{MaxRedirects: opts.MaxRedirects, RequestTimeout: opts.ProbeTimeout, ConnectTimeout: opts.ConnectTimeout}),
-		opts:       opts,
+		httpClient: external.NewHTTP(external.PolicyLoopback, external.HTTPOptions{
+			MaxRedirects:   opts.MaxRedirects,
+			RequestTimeout: opts.ProbeTimeout,
+			ConnectTimeout: opts.ConnectTimeout,
+		}),
+		opts: opts,
 	}
 }
+
 func (p *Prober) ProbeComfyEndpoint(ctx context.Context, baseURL string) EndpointProbe {
 	clean := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if clean == "" {
@@ -141,15 +187,23 @@ func (p *Prober) ProbeComfyEndpoint(ctx context.Context, baseURL string) Endpoin
 		return EndpointProbe{Online: true}
 	}
 	dev := stats.Devices[0]
-	totalMiB, freeMiB := int(dev.VramTotal>>20), int(dev.VramFree>>20)
-	return EndpointProbe{Online: true, GpuName: strings.TrimSpace(dev.Name), VramUsedMiB: max(0, totalMiB-freeMiB), VramTotalMiB: totalMiB}
+	totalMiB := int(dev.VramTotal >> 20)
+	freeMiB := int(dev.VramFree >> 20)
+	return EndpointProbe{
+		Online:       true,
+		GpuName:      strings.TrimSpace(dev.Name),
+		VramUsedMiB:  max(0, totalMiB-freeMiB),
+		VramTotalMiB: totalMiB,
+	}
 }
+
 func (p *Prober) ProbeHost(ctx context.Context, pythonPath string) HostProbe {
 	var out HostProbe
 	if smiOut, err := runShortCommand(ctx, p.opts, "nvidia-smi", "--query-gpu=driver_version,name", "--format=csv,noheader,nounits"); err == nil {
 		for _, line := range strings.Split(smiOut, "\n") {
 			if parts := strings.SplitN(strings.TrimSpace(line), ",", 2); len(parts) > 0 && strings.TrimSpace(parts[0]) != "" {
-				out.LocalGpuAvailable, out.DriverRelease = true, strings.TrimSpace(parts[0])
+				out.LocalGpuAvailable = true
+				out.DriverRelease = strings.TrimSpace(parts[0])
 				break
 			}
 		}
@@ -161,6 +215,7 @@ func (p *Prober) ProbeHost(ctx context.Context, pythonPath string) HostProbe {
 	}
 	return out
 }
+
 func runShortCommand(ctx context.Context, opts ProberOptions, path string, args ...string) (string, error) {
 	cmdCtx := ctx
 	if opts.ProbeTimeout > 0 {
@@ -168,7 +223,14 @@ func runShortCommand(ctx context.Context, opts ProberOptions, path string, args 
 		cmdCtx, cancel = context.WithTimeout(ctx, opts.ProbeTimeout)
 		defer cancel()
 	}
-	proc, err := external.StartProc(cmdCtx, external.ProcSpec{Path: path, Args: args, Grace: opts.ProbeTimeout, StderrLimit: opts.StderrLimit, StdoutPipe: true})
+	proc, err := external.StartProc(cmdCtx, external.ProcSpec{
+		Path:        path,
+		Args:        args,
+		Env:         ensureUTF8PythonEnv(nil),
+		Grace:       opts.ProbeTimeout,
+		StderrLimit: opts.StderrLimit,
+		StdoutPipe:  true,
+	})
 	if err != nil {
 		return "", err
 	}

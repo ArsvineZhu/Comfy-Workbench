@@ -1,10 +1,9 @@
 package vision
 
 import (
-	"context"
-
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/work"
+	"context"
 )
 
 // AssetReader resolves content-addressed blob paths and synchronizes derived tags/palettes without importing domain/assets.

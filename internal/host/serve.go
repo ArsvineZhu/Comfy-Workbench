@@ -33,6 +33,7 @@ func WriteFrame(w io.Writer, frame contract.PipeFrame) error {
 	_, err = w.Write(payload)
 	return err
 }
+
 func ReadFrame(r io.Reader) (contract.PipeFrame, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -63,10 +64,12 @@ func (s *pipeSession) send(f contract.PipeFrame) error {
 	defer s.writeMu.Unlock()
 	return WriteFrame(s.conn, f)
 }
+
 func (s *pipeSession) sendErr(ctx context.Context, id string, err error) {
 	proj := diag.Project(ctx, err)
 	_ = s.send(contract.PipeFrame{Type: contract.FrameError, ID: id, TraceID: proj.TraceID, Error: &proj})
 }
+
 func (s *pipeSession) spawnOp(baseCtx context.Context, id string, fn func(ctx context.Context)) {
 	s.wg.Add(1)
 	go func() {
@@ -91,6 +94,7 @@ func (s *pipeSession) spawnOp(baseCtx context.Context, id string, fn func(ctx co
 		fn(ctx)
 	}()
 }
+
 func (s *pipeSession) cancelOp(id string) {
 	s.inFlightMu.Lock()
 	cancel, ok := s.inFlight[id]
@@ -99,6 +103,7 @@ func (s *pipeSession) cancelOp(id string) {
 		cancel()
 	}
 }
+
 func (s *pipeSession) cancelAll() {
 	s.inFlightMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(s.inFlight))
@@ -110,6 +115,7 @@ func (s *pipeSession) cancelAll() {
 		fn()
 	}
 }
+
 func (h *Host) acceptLoop() {
 	defer h.serveWG.Done()
 	for {
@@ -127,6 +133,7 @@ func (h *Host) acceptLoop() {
 		}(conn)
 	}
 }
+
 func (h *Host) serveConn(conn net.Conn) {
 	sess := &pipeSession{host: h, conn: conn, inFlight: map[string]context.CancelFunc{}}
 	connCtx, connCancel := context.WithCancel(h.serveCtx)
@@ -138,7 +145,8 @@ func (h *Host) serveConn(conn net.Conn) {
 		sess.wg.Wait()
 		_ = conn.Close()
 	}()
-	caller, welcomed := auth.AnonymousCaller(), false
+	caller := auth.AnonymousCaller()
+	welcomed := false
 	requireWelcome := func(id, action string) bool {
 		if !welcomed {
 			proj := contract.APIError{Code: contract.ErrValidation, Message: "hello handshake required before " + action}

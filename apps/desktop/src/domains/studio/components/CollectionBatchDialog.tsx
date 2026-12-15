@@ -1,17 +1,34 @@
 import { useState } from "react";
 import { History, Layers, Loader2 } from "lucide-react";
 import type {
-  ControlField, PromptBasePreset, PromptCollection, PromptScene, WorkflowSummary,
+  ControlField,
+  PromptBasePreset,
+  PromptCollection,
+  PromptScene,
+  WorkflowSummary,
 } from "@comfy-workbench/protocol";
 import { callOp } from "../../../infra/ipc";
 import type { WorkspaceTab } from "../../../infra/navigation";
 import {
-  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Input, SegmentedControl, Select,
-  SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  SegmentedControl,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "../../../ui";
 import { formatWorkbenchErrorMessage, useStudioText } from "../model/studioText";
 import {
-  formatControlLabel, resolveEffectiveInputAssets, resolveMergedOverridesForSubmit,
+  formatControlLabel,
+  resolveEffectiveInputAssets,
+  resolveMergedOverridesForSubmit,
 } from "../model/workflowBindings";
 
 export interface CollectionBatchDialogProps {
@@ -65,7 +82,7 @@ export function CollectionBatchDialog({
   onNavigateTab,
   onNotify,
 }: CollectionBatchDialogProps): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<BatchSweepFormState>(() => ({
     mode: "collection",
@@ -77,7 +94,8 @@ export function CollectionBatchDialog({
   }));
   const [submitting, setSubmitting] = useState(false);
 
-  const { mode, selectedSceneIds, seedCount, explicitSeedsRaw, sweepControlKey, sweepValuesRaw } = form;
+  const { mode, selectedSceneIds, seedCount, explicitSeedsRaw, sweepControlKey, sweepValuesRaw } =
+    form;
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen && collection) {
@@ -89,11 +107,14 @@ export function CollectionBatchDialog({
     setOpen(nextOpen);
   };
 
-  const sweepableControls = controls.filter((c) => c.kind === "int" || c.kind === "float" || c.kind === "enum");
+  const sweepableControls = controls.filter(
+    (c) => c.kind === "int" || c.kind === "float" || c.kind === "enum",
+  );
+
   const handleSubmitBatch = async () => {
     const wf = workflowName || workflows[0]?.name || "";
     if (!wf) {
-      onNotify(tr("studio.workflowNotSelected", "Select a workflow first"), "error");
+      onNotify(t("studio.workflowNotSelected"), "error");
       return;
     }
     setSubmitting(true);
@@ -121,7 +142,7 @@ export function CollectionBatchDialog({
       } else {
         await callOp("runs.submitBatch", {
           kind: "single",
-          title: scene ? `${collection?.title ?? "Studio"} / ${scene.title}` : wf,
+          title: scene ? `${collection?.title ?? t("space.studio")} / ${scene.title}` : wf,
           ...(collection ? { collectionId: collection.id, collection } : {}),
           ...(scene ? { sceneId: scene.id, scene } : {}),
           ...(preset ? { preset } : {}),
@@ -132,7 +153,7 @@ export function CollectionBatchDialog({
           ...(controlSweeps ? { controlSweeps } : {}),
         });
       }
-      onNotify(tr("studio.batchEnqueued", "Batch added to the generation queue"));
+      onNotify(t("studio.batchEnqueued"));
       setOpen(false);
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -140,6 +161,7 @@ export function CollectionBatchDialog({
       setSubmitting(false);
     }
   };
+
   const itemCount =
     mode === "collection" ? selectedSceneIds.size * Math.max(1, seedCount) : Math.max(1, seedCount);
 
@@ -147,12 +169,12 @@ export function CollectionBatchDialog({
     <>
       <Button size="sm" variant="ghost" onClick={() => handleOpenChange(true)}>
         <Layers className="h-3.5 w-3.5" />
-        <span>{tr("studio.batchGenerate", "Batch")}</span>
+        <span>{t("studio.batchGenerate")}</span>
       </Button>
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{tr("studio.batchGenerate", "Batch Generation & Sweeps")}</DialogTitle>
+            <DialogTitle>{t("studio.batchGenerate")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 py-2">
             <SegmentedControl
@@ -160,15 +182,16 @@ export function CollectionBatchDialog({
               value={mode}
               onValueChange={(nextMode) => setForm((prev) => ({ ...prev, mode: nextMode }))}
               options={[
-                { value: "collection", label: "Multi-Scene Collection" },
-                { value: "single", label: "Seed / Control Sweep" },
+                { value: "collection", label: t("studio.batchModeCollection") },
+                { value: "single", label: t("studio.batchModeSweep") },
               ]}
             />
             {mode === "collection" && collection ? (
               <div className="studio-batch-scenes">
                 <div className="studio-batch-scenes__head">
                   <span className="text-xs font-medium">
-                    {tr("studio.batchSceneSelection", "Select scenes")} ({selectedSceneIds.size}/{collection.scenes.length})
+                    {t("studio.batchSceneSelection")} ({selectedSceneIds.size}/
+                    {collection.scenes.length})
                   </span>
                   <button
                     type="button"
@@ -176,14 +199,16 @@ export function CollectionBatchDialog({
                       const allSelected = selectedSceneIds.size === collection.scenes.length;
                       setForm((prev) => ({
                         ...prev,
-                        selectedSceneIds: new Set(allSelected ? [] : collection.scenes.map((s) => s.id)),
+                        selectedSceneIds: new Set(
+                          allSelected ? [] : collection.scenes.map((s) => s.id),
+                        ),
                       }));
                     }}
                     className="studio-link-btn"
                   >
                     {selectedSceneIds.size === collection.scenes.length
-                      ? tr("studio.batchClearSelection", "Clear")
-                      : tr("studio.batchSelectAll", "Select all")}
+                      ? t("studio.batchClearSelection")
+                      : t("studio.batchSelectAll")}
                   </button>
                 </div>
                 <div className="studio-batch-scenes__list">
@@ -210,7 +235,7 @@ export function CollectionBatchDialog({
             ) : null}
             <div className="studio-batch-sweep-fields">
               <div className="studio-form-field">
-                <span>Seeds per item</span>
+                <span>{t("studio.batchSeedsPerItem")}</span>
                 <Input
                   type="number"
                   min={1}
@@ -222,16 +247,19 @@ export function CollectionBatchDialog({
                       seedCount: Math.max(1, Math.min(32, Number(e.target.value) || 1)),
                     }))
                   }
-                  aria-label="Seed count"
+                  aria-label={t("studio.batchSeedsPerItem")}
                   className="h-8 font-mono text-xs"
                 />
               </div>
               <div className="studio-form-field">
-                <span>Explicit seeds (optional)</span>
+                <span>{t("studio.batchExplicitSeeds")}</span>
                 <Input
                   value={explicitSeedsRaw}
-                  onChange={(e) => setForm((prev) => ({ ...prev, explicitSeedsRaw: e.target.value }))}
-                  placeholder="e.g. 101, 202, 303"
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, explicitSeedsRaw: e.target.value }))
+                  }
+                  placeholder={t("studio.batchExplicitSeedsPlaceholder")}
+                  aria-label={t("studio.batchExplicitSeeds")}
                   className="h-8 font-mono text-xs"
                 />
               </div>
@@ -239,29 +267,36 @@ export function CollectionBatchDialog({
             {sweepableControls.length > 0 ? (
               <div className="studio-batch-sweep-fields">
                 <div className="studio-form-field">
-                  <span>Parameter sweep (optional)</span>
+                  <span>{t("studio.batchParamSweep")}</span>
                   <Select
                     value={sweepControlKey}
-                    onValueChange={(nextKey) => setForm((prev) => ({ ...prev, sweepControlKey: nextKey }))}
+                    onValueChange={(nextKey) =>
+                      setForm((prev) => ({ ...prev, sweepControlKey: nextKey }))
+                    }
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={t("studio.batchParamSweep")}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="__none__">No control sweep</SelectItem>
+                      <SelectItem value="__none__">{t("studio.batchNoSweep")}</SelectItem>
                       {sweepableControls.map((c) => (
-                        <SelectItem key={c.key} value={c.key}>{formatControlLabel(c)}</SelectItem>
+                        <SelectItem key={c.key} value={c.key}>
+                          {formatControlLabel(c)}
+                        </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
                 {sweepControlKey !== "__none__" ? (
                   <div className="studio-form-field">
-                    <span>Sweep values (comma-separated)</span>
+                    <span>{t("studio.batchSweepValues")}</span>
                     <Input
                       value={sweepValuesRaw}
-                      onChange={(e) => setForm((prev) => ({ ...prev, sweepValuesRaw: e.target.value }))}
-                      placeholder="e.g. 4.5, 5.5, 6.5"
+                      onChange={(e) =>
+                        setForm((prev) => ({ ...prev, sweepValuesRaw: e.target.value }))
+                      }
+                      placeholder={t("studio.batchSweepValuesPlaceholder")}
+                      aria-label={t("studio.batchSweepValues")}
                       className="h-8 font-mono text-xs"
                     />
                   </div>
@@ -280,7 +315,7 @@ export function CollectionBatchDialog({
                 }}
               >
                 <History className="h-3.5 w-3.5" />
-                <span>{tr("nav.history", "Batch History")}</span>
+                <span>{t("nav.history")}</span>
               </Button>
             ) : null}
             <Button
@@ -290,11 +325,15 @@ export function CollectionBatchDialog({
               disabled={submitting || (mode === "collection" && selectedSceneIds.size === 0)}
               onClick={() => void handleSubmitBatch()}
             >
-              {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Layers className="h-3.5 w-3.5" />}
+              {submitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Layers className="h-3.5 w-3.5" />
+              )}
               <span>
                 {submitting
-                  ? tr("studio.batchEnqueueing", "Submitting batch…")
-                  : tr("studio.batchEnqueue", "Queue batch ({count})", { count: itemCount })}
+                  ? t("studio.batchEnqueueing")
+                  : t("studio.batchEnqueue", { count: itemCount })}
               </span>
             </Button>
           </DialogFooter>

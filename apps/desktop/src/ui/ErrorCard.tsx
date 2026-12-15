@@ -17,7 +17,12 @@ export interface ErrorCardProps {
 
 export function toAPIError(error: APIError | unknown): APIError {
   if (isWorkbenchError(error)) return error.api;
-  if (typeof error === "object" && error !== null && "code" in error && typeof (error as { code: unknown }).code === "string") {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof (error as { code: unknown }).code === "string"
+  ) {
     const raw = error as Partial<APIError> & { code: APIError["code"] };
     return {
       code: raw.code,
@@ -29,10 +34,21 @@ export function toAPIError(error: APIError | unknown): APIError {
       suggestion: raw.suggestion,
     };
   }
-  return { code: "INTERNAL_ERROR", message: error instanceof Error ? error.message : String(error ?? "Unexpected error"), retryable: false, traceId: "" };
+  return {
+    code: "INTERNAL_ERROR",
+    message: error instanceof Error ? error.message : error != null ? String(error) : undefined,
+    retryable: false,
+    traceId: "",
+  };
 }
 
-export function ErrorCard({ error, title, onRetry, enableTraceDrawer = true, className }: ErrorCardProps) {
+export function ErrorCard({
+  error,
+  title,
+  onRetry,
+  enableTraceDrawer = true,
+  className,
+}: ErrorCardProps) {
   const { t } = useI18n();
   const api = toAPIError(error);
   const [copied, setCopied] = useState(false);
@@ -41,7 +57,7 @@ export function ErrorCard({ error, title, onRetry, enableTraceDrawer = true, cla
   const [traceEvents, setTraceEvents] = useState<readonly DiagEvent[] | null>(null);
 
   const codeKey = `error.code.${api.code}`;
-  const localizedSummary = isMessageKey(codeKey) ? t(codeKey) : (api.message ?? api.code);
+  const localizedSummary = isMessageKey(codeKey) ? t(codeKey) : (api.message ?? t("error.unknown"));
 
   const handleCopyTrace = async () => {
     if (api.traceId && (await copyToClipboard(api.traceId))) {
@@ -67,17 +83,28 @@ export function ErrorCard({ error, title, onRetry, enableTraceDrawer = true, cla
   };
 
   return (
-    <div role="alert" data-error-code={api.code} className={cn("rounded-xl border border-[var(--geist-red)]/35 bg-[var(--geist-red-soft)] p-3.5 text-xs text-[var(--fg-primary)]", className)}>
+    <div
+      role="alert"
+      data-error-code={api.code}
+      className={cn(
+        "rounded-xl border border-[var(--geist-red)]/35 bg-[var(--geist-red-soft)] p-3.5 text-xs text-[var(--fg-primary)]",
+        className,
+      )}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex items-start gap-2.5">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--geist-red)]" />
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold">{title ?? t("error.dialogTitle")}</span>
-              <Badge variant="red" className="tabular-mono">{api.code}</Badge>
+              <Badge variant="red" className="tabular-mono">
+                {api.code}
+              </Badge>
             </div>
             <p className="text-[var(--fg-primary)]">{localizedSummary}</p>
-            {api.message && api.message !== localizedSummary ? <p className="tabular-mono text-[11px] text-[var(--fg-secondary)]">{api.message}</p> : null}
+            {api.message && api.message !== localizedSummary ? (
+              <p className="tabular-mono text-[11px] text-[var(--fg-secondary)]">{api.message}</p>
+            ) : null}
             {api.suggestion ? (
               <p className="text-[11px] text-[var(--fg-secondary)]">{api.suggestion}</p>
             ) : api.retryable ? (
@@ -88,20 +115,31 @@ export function ErrorCard({ error, title, onRetry, enableTraceDrawer = true, cla
 
         <div className="flex items-center gap-1.5">
           {api.traceId ? (
-            <Button size="sm" variant="outline" onClick={() => void handleCopyTrace()} aria-label={t("error.copyTraceId")} className="tabular-mono">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void handleCopyTrace()}
+              aria-label={t("error.copyTraceId")}
+              className="tabular-mono"
+            >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>{api.traceId}</span>
             </Button>
           ) : null}
           {enableTraceDrawer && api.traceId ? (
             <Button size="sm" variant="ghost" onClick={() => void handleToggleTrace()}>
-              {traceOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {traceOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
               <span>{t(traceOpen ? "error.hideDiag" : "error.showDiag")}</span>
             </Button>
           ) : null}
           {onRetry ? (
             <Button size="sm" variant="secondary" onClick={onRetry}>
-              <RefreshCw className="h-3.5 w-3.5" /><span>{t("common.retry")}</span>
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>{t("common.retry")}</span>
             </Button>
           ) : null}
         </div>

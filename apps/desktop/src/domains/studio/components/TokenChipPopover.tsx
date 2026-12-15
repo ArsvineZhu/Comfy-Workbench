@@ -2,11 +2,24 @@ import { useCallback, useId, useState } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { Check, Eye, EyeOff, Lock, Trash2, Unlock } from "lucide-react";
 import type { LintDiagnostic, LintRule, TagEntry, TagToken } from "@comfy-workbench/protocol";
-import { Button, Input, Popover, PopoverContent, PopoverTrigger, Slider, cn } from "../../../ui";
+import {
+  Button,
+  Input,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Slider,
+  TagChip,
+  useSafetyShield,
+  cn,
+} from "../../../ui";
 import { formatWeightedTag, parseTagWeight, type SceneTokenListId } from "../model/studioDocument";
 import { formatDiagnosticDescription, useStudioText } from "../model/studioText";
 import type {
-  DraggableTokenData, DroppableTokenTargetData, MoveSceneTokenFn, SceneTokenDestination,
+  DraggableTokenData,
+  DroppableTokenTargetData,
+  MoveSceneTokenFn,
+  SceneTokenDestination,
 } from "./SceneTokenDnd";
 
 const WEIGHT_PRESETS = [0.75, 0.9, 1.0, 1.1, 1.25, 1.4] as const;
@@ -38,18 +51,29 @@ export function TokenChipPopover({
   onMoveToken,
   onDelete,
 }: TokenChipPopoverProps): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
+  const { policy } = useSafetyShield();
   const fieldId = useId();
   const [open, setOpen] = useState(false);
   const [draftRaw, setDraftRaw] = useState(token.raw);
   const parsedToken = parseTagWeight(token.raw);
   const parsedDraft = parseTagWeight(draftRaw);
   const [weightValue, setWeightValue] = useState<number>(parsedToken.weight ?? 1.0);
-  const isRedacted = Boolean(token.redacted || entry?.redacted);
+  const isNsfw = Boolean(token.redacted || entry?.redacted);
+  const isRedacted = isNsfw && policy !== "show";
   const zhGloss = !isRedacted ? entry?.zh : undefined;
-  const { listeners, setNodeRef: setDragRef, isDragging } = useDraggable({
+
+  const {
+    listeners,
+    setNodeRef: setDragRef,
+    isDragging,
+  } = useDraggable({
     id: token.id,
-    data: { id: token.id, list, label: isRedacted ? "•••" : parsedToken.text } satisfies DraggableTokenData,
+    data: {
+      id: token.id,
+      list,
+      label: isRedacted ? "•••" : parsedToken.text,
+    } satisfies DraggableTokenData,
   });
   const { setNodeRef: setDropRef, isOver } = useDroppable({
     id: `before:${token.id}`,
@@ -75,8 +99,9 @@ export function TokenChipPopover({
   const hasWarning = diagnostics.some((d) => d.severity === "warning");
   const diagnosticTooltip =
     diagnostics.length > 0
-      ? diagnostics.map((d) => formatDiagnosticDescription(d, rulesById, tr)).join(" | ")
+      ? diagnostics.map((d) => formatDiagnosticDescription(d, rulesById, t)).join(" | ")
       : undefined;
+
   const applyWeightNumber = (nextWeight: number) => {
     const clamped = Math.max(0.1, Math.min(3.0, Math.round(nextWeight * 100) / 100));
     const formatted = formatWeightedTag(draftRaw, clamped);
@@ -85,45 +110,44 @@ export function TokenChipPopover({
     setDraftRaw(formatted);
     onUpdate({ raw: formatted });
   };
+
   const commitDraftText = () => {
     const clean = draftRaw.trim();
     if (!clean) return;
     if (clean !== token.raw) onUpdate({ raw: clean });
     setOpen(false);
   };
+
   const otherDestinations = destinations.filter((d) => d.list !== list);
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
+        <TagChip
           ref={bindChipRef}
           {...listeners}
           data-token-id={token.id}
           data-token-dragging={isDragging || undefined}
           data-token-drop-over={(isOver && !isDragging) || undefined}
           title={diagnosticTooltip}
-          className={cn(
-            "studio-token-chip",
-            !token.enabled && "studio-token-chip--disabled",
-            token.enabled && hasError && "studio-token-chip--error",
-            token.enabled && !hasError && hasWarning && "studio-token-chip--warning",
-            token.enabled && !hasError && !hasWarning && negative && "studio-token-chip--negative",
-            highlighted && "studio-token-chip--highlighted",
-          )}
-        >
-          <span className="studio-token-chip__text">{isRedacted ? "•••" : parsedToken.text}</span>
-          {zhGloss ? <span className="studio-token-chip__zh">{zhGloss}</span> : null}
-          {parsedToken.weight !== null ? (
-            <span className="studio-token-chip__weight">{parsedToken.weight.toFixed(2)}×</span>
-          ) : null}
-        </button>
+          label={parsedToken.text}
+          zh={zhGloss}
+          meta={parsedToken.weight !== null ? `${parsedToken.weight.toFixed(2)}×` : undefined}
+          nsfw={isNsfw}
+          redacted={isRedacted}
+          diagnostic={
+            token.enabled ? (hasError ? "error" : hasWarning ? "warning" : undefined) : undefined
+          }
+          tone={negative ? "negative" : "default"}
+          muted={!token.enabled}
+          highlighted={highlighted}
+          className="cursor-grab touch-none"
+        />
       </PopoverTrigger>
       <PopoverContent align="start" className="studio-token-popover">
         <div className="studio-token-popover__section">
           <div className="studio-token-popover__label-row">
-            <label htmlFor={`${fieldId}-raw`}>{tr("studio.rawTag", "Original tag")}</label>
+            <label htmlFor={`${fieldId}-raw`}>{t("studio.rawTag")}</label>
             {zhGloss ? <span className="studio-token-popover__gloss">{zhGloss}</span> : null}
           </div>
           <Input
@@ -143,12 +167,14 @@ export function TokenChipPopover({
             className="font-mono text-xs"
           />
           {entry?.aliases && entry.aliases.length > 0 && !isRedacted ? (
-            <div className="studio-token-popover__aliases">≈ {entry.aliases.slice(0, 4).join(", ")}</div>
+            <div className="studio-token-popover__aliases">
+              ≈ {entry.aliases.slice(0, 4).join(", ")}
+            </div>
           ) : null}
         </div>
         <div className="studio-token-popover__section">
           <div className="studio-token-popover__label-row">
-            <span>{tr("studio.tagWeight", "Tag weight")}</span>
+            <span>{t("studio.tagWeight")}</span>
             <span className="font-mono text-xs">{weightValue.toFixed(2)}×</span>
           </div>
           <Slider
@@ -156,7 +182,7 @@ export function TokenChipPopover({
             min={0.2}
             max={2.0}
             step={0.05}
-            aria-label={tr("studio.tagWeight", "Tag weight")}
+            aria-label={t("studio.tagWeight")}
             onValueChange={applyWeightNumber}
           />
           <div className="studio-token-popover__presets">
@@ -167,10 +193,7 @@ export function TokenChipPopover({
                   key={preset}
                   type="button"
                   onClick={() => applyWeightNumber(preset)}
-                  className={cn(
-                    "studio-weight-pill",
-                    active && "studio-weight-pill--active",
-                  )}
+                  className={cn("studio-weight-pill", active && "studio-weight-pill--active")}
                 >
                   {preset.toFixed(2)}×
                 </button>
@@ -180,7 +203,7 @@ export function TokenChipPopover({
         </div>
         {otherDestinations.length > 0 ? (
           <div className="studio-token-popover__section">
-            <div className="studio-token-popover__subhead">{tr("studio.moveTo", "Move to")}</div>
+            <div className="studio-token-popover__subhead">{t("studio.moveTo")}</div>
             <div className="studio-token-popover__destinations">
               {otherDestinations.map((dest) => (
                 <button
@@ -202,18 +225,26 @@ export function TokenChipPopover({
           <div className="studio-token-popover__footer-group">
             <Button size="sm" variant="ghost" onClick={() => onUpdate({ enabled: !token.enabled })}>
               {token.enabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              <span>{token.enabled ? tr("studio.disable", "Disable") : tr("studio.enable", "Enable")}</span>
+              <span>{token.enabled ? t("studio.disable") : t("studio.enable")}</span>
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => onUpdate({ redacted: !token.redacted })}>
-              {token.redacted ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-              <span>{token.redacted ? tr("studio.unredact", "Unhide") : tr("studio.redact", "Hide")}</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => onUpdate({ redacted: !token.redacted })}
+            >
+              {token.redacted ? (
+                <Unlock className="h-3.5 w-3.5" />
+              ) : (
+                <Lock className="h-3.5 w-3.5" />
+              )}
+              <span>{token.redacted ? t("studio.unredact") : t("studio.redact")}</span>
             </Button>
           </div>
           <div className="studio-token-popover__footer-group">
             <Button
               size="sm"
               variant="destructive"
-              aria-label={tr("studio.deleteTag", "Delete tag")}
+              aria-label={t("studio.deleteTag")}
               onClick={() => {
                 onDelete();
                 setOpen(false);
@@ -223,7 +254,7 @@ export function TokenChipPopover({
             </Button>
             <Button size="sm" variant="primary" shape="pill" onClick={commitDraftText}>
               <Check className="h-3.5 w-3.5" />
-              <span>{tr("studio.done", "Done")}</span>
+              <span>{t("studio.done")}</span>
             </Button>
           </div>
         </div>

@@ -85,6 +85,8 @@ def run_captured_process(
     timeout: float | None,
     cancel_event: threading.Event | None = None,
     on_output: Callable[[str], None] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
+    heartbeat_s: float = 15.0,
     hide_window: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     if cancel_event is not None and cancel_event.is_set():
@@ -103,7 +105,8 @@ def run_captured_process(
     if proc.stdout is None or proc.stderr is None:
         stop_child(proc)
         raise RuntimeError("Failed to open subprocess pipes.")
-    stdout, stderr = list[str](), list[str]()
+    stdout = list[str]()
+    stderr = list[str]()
 
     def _read(stream: TextIO, buf: list[str]) -> None:
         with stream:
@@ -119,16 +122,19 @@ def run_captured_process(
     for r in readers:
         r.start()
     deadline = (time.monotonic() + timeout) if timeout is not None else None
+    last_hb = time.monotonic()
     timed_out = cancelled = False
     try:
         while proc.poll() is None:
-            if (cancel_event is not None and cancel_event.is_set()) or (
-                deadline is not None and time.monotonic() >= deadline
-            ):
+            now = time.monotonic()
+            if (cancel_event is not None and cancel_event.is_set()) or (deadline is not None and now >= deadline):
                 cancelled = bool(cancel_event is not None and cancel_event.is_set())
                 timed_out = not cancelled
                 stop_child(proc)
                 break
+            if on_heartbeat is not None and (now - last_hb) >= heartbeat_s:
+                last_hb = now
+                on_heartbeat()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=0.2)
     except BaseException:
@@ -136,7 +142,8 @@ def run_captured_process(
         raise
     for r in readers:
         r.join(timeout=2.0)
-    out_s, err_s = "".join(stdout), "".join(stderr)
+    out_s = "".join(stdout)
+    err_s = "".join(stderr)
     if cancelled:
         return subprocess.CompletedProcess(cmd, 130, out_s, err_s)
     if timed_out:

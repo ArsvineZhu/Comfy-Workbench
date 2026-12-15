@@ -1,6 +1,8 @@
 package diag_test
 
 import (
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +14,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 type customStringer struct {
@@ -49,8 +48,11 @@ func TestSourceAndTraceLifecycle(t *testing.T) {
 		name string
 		in   string
 		want string
-	}{{name: "agent token", in: "auth token cw_ag_9f8e7d6c-5b4a_3210 leaked", want: "auth token [REDACTED] leaked"},
-		{name: "bearer case insensitive", in: "Authorization: bEaReR   eyJhbGciOiJIUzI1NiJ9.payload.sig ok", want: "Authorization: [REDACTED] ok"}, {name: "openai sk key", in: "key=sk-proj_AbCdEfGhIjKlMnOpQr1234", want: "key=[REDACTED]"}, {name: "huggingface key", in: "hf_AbCdEfGhIjKlMnOp123456 end", want: "[REDACTED] end"},
+	}{
+		{name: "agent token", in: "auth token cw_ag_9f8e7d6c-5b4a_3210 leaked", want: "auth token [REDACTED] leaked"},
+		{name: "bearer case insensitive", in: "Authorization: bEaReR   eyJhbGciOiJIUzI1NiJ9.payload.sig ok", want: "Authorization: [REDACTED] ok"},
+		{name: "openai sk key", in: "key=sk-proj_AbCdEfGhIjKlMnOpQr1234", want: "key=[REDACTED]"},
+		{name: "huggingface key", in: "hf_AbCdEfGhIjKlMnOp123456 end", want: "[REDACTED] end"},
 		{
 			name: "github personal access token",
 			in:   "https://ghp_1234567890abcdefABCDEF@github.com",
@@ -113,8 +115,11 @@ func TestSourceAndTraceLifecycle(t *testing.T) {
 				t.Fatalf("logs dir perm = %o, want 0700", perm)
 			}
 		}
-		targetTrace, noiseTrace := diag.NewTrace(), diag.NewTrace()
-		ctxTarget, ctxNoise, callerFields := diag.WithTrace(context.Background(), targetTrace), diag.WithTrace(context.Background(), noiseTrace), map[string]any{"apiKey": "sk-abcdefghijklmnopqrstuvwxyz123456", "nested": map[string]any{"hf": "hf_1234567890abcdefABCDEF", "gh": "ghp_1234567890abcdefABCDEF", "str": customStringer{token: "secret_jwt"}, "arr": []string{"cw_ag_secret999", "clean_item"}}}
+		targetTrace := diag.NewTrace()
+		noiseTrace := diag.NewTrace()
+		ctxTarget := diag.WithTrace(context.Background(), targetTrace)
+		ctxNoise := diag.WithTrace(context.Background(), noiseTrace)
+		callerFields := map[string]any{"apiKey": "sk-abcdefghijklmnopqrstuvwxyz123456", "nested": map[string]any{"hf": "hf_1234567890abcdefABCDEF", "gh": "ghp_1234567890abcdefABCDEF", "str": customStringer{token: "secret_jwt"}, "arr": []string{"cw_ag_secret999", "clean_item"}}}
 		for i := range 8 {
 			stream.Info(ctxNoise, "noise.pre", map[string]any{"seq": i, "padding": strings.Repeat("n", 80)})
 		}
@@ -209,12 +214,14 @@ func mustOKf(t testing.TB, err error, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {

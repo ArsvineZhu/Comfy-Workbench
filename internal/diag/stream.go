@@ -23,6 +23,7 @@ type StreamLimits struct {
 	MaxBytes  int64
 	KeepFiles int
 }
+
 type Stream struct {
 	mu               sync.Mutex
 	logsDir, logPath string
@@ -58,6 +59,7 @@ func OpenStream(dataDir string, limits StreamLimits) (*Stream, error) {
 	}
 	return s, nil
 }
+
 func openAppendFile(path string) (*os.File, int64, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -70,6 +72,7 @@ func openAppendFile(path string) (*os.File, int64, error) {
 	}
 	return f, st.Size(), nil
 }
+
 func (s *Stream) SetLimits(limits StreamLimits) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,11 +82,14 @@ func (s *Stream) SetLimits(limits StreamLimits) {
 		_ = s.rotateLocked()
 	}
 }
+
 func (s *Stream) Logger() *slog.Logger { return slog.New(&streamSlogHandler{stream: s}) }
+
 func (s *Stream) Info(ctx context.Context, name string, fields map[string]any) {
 	tr := TraceFrom(ctx)
 	s.writeEvent(Event{At: time.Now().UTC(), TraceID: tr.ID, SpanID: tr.SpanID, Source: SourceCore, Level: "info", Name: name, Fields: fields})
 }
+
 func (s *Stream) RecordExternal(e Event) {
 	if e.At.IsZero() {
 		e.At = time.Now().UTC()
@@ -93,6 +99,7 @@ func (s *Stream) RecordExternal(e Event) {
 	e.TraceID, e.Source, e.Level = cmp.Or(e.TraceID, NewTrace().ID), cmp.Or(e.Source, SourceUI), cmp.Or(e.Level, "info")
 	s.writeEvent(e)
 }
+
 func (s *Stream) LogFailure(ctx context.Context, op string, err error) {
 	if err == nil {
 		return
@@ -116,6 +123,7 @@ func (s *Stream) LogFailure(ctx context.Context, op string, err error) {
 	}
 	s.writeEvent(Event{At: time.Now().UTC(), TraceID: tr.ID, SpanID: tr.SpanID, Source: SourceCore, Level: "error", Name: "operation.failed", Fields: fields})
 }
+
 func (s *Stream) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,6 +136,7 @@ func (s *Stream) Close() error {
 	s.file = nil
 	return err
 }
+
 func (s *Stream) writeEvent(e Event) {
 	at := e.At.UTC()
 	if at.IsZero() {
@@ -158,6 +167,7 @@ func (s *Stream) writeEvent(e Event) {
 		_ = s.rotateLocked()
 	}
 }
+
 func (s *Stream) rotateLocked() error {
 	if s.file != nil {
 		if err := s.file.Close(); err != nil {
@@ -184,7 +194,8 @@ func (s *Stream) rotateLocked() error {
 			return err
 		}
 		for i := keep - 1; i >= 1; i-- {
-			src, dst := fmt.Sprintf("%s.%d", s.logPath, i), fmt.Sprintf("%s.%d", s.logPath, i+1)
+			src := fmt.Sprintf("%s.%d", s.logPath, i)
+			dst := fmt.Sprintf("%s.%d", s.logPath, i+1)
 			if _, err := os.Stat(src); err == nil {
 				if err := os.Rename(src, dst); err != nil {
 					return err
@@ -198,9 +209,11 @@ func (s *Stream) rotateLocked() error {
 		}
 	}
 	f, size, err := openAppendFile(s.logPath)
-	s.file, s.size = f, size
+	s.file = f
+	s.size = size
 	return err
 }
+
 func unwrapErrorChain(err error) []string {
 	var chain []string
 	var visit func(error)
@@ -228,8 +241,10 @@ type streamSlogHandler struct {
 }
 
 func (h *streamSlogHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
+
 func (h *streamSlogHandler) Handle(ctx context.Context, r slog.Record) error {
-	tr, fields := TraceFrom(ctx), make(map[string]any)
+	tr := TraceFrom(ctx)
+	fields := make(map[string]any)
 	for _, a := range h.attrs {
 		putSlogAttr(fields, h.groups, a)
 	}
@@ -248,15 +263,18 @@ func (h *streamSlogHandler) Handle(ctx context.Context, r slog.Record) error {
 	h.stream.writeEvent(Event{At: at.UTC(), TraceID: tr.ID, SpanID: tr.SpanID, Source: SourceCore, Level: strings.ToLower(r.Level.String()), Name: r.Message, Fields: finalFields})
 	return nil
 }
+
 func (h *streamSlogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return &streamSlogHandler{stream: h.stream, attrs: append(slices.Clone(h.attrs), attrs...), groups: slices.Clone(h.groups)}
 }
+
 func (h *streamSlogHandler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
 	return &streamSlogHandler{stream: h.stream, attrs: slices.Clone(h.attrs), groups: append(slices.Clone(h.groups), name)}
 }
+
 func ensureSubMap(m map[string]any, key string) map[string]any {
 	sub, ok := m[key].(map[string]any)
 	if !ok {
@@ -265,6 +283,7 @@ func ensureSubMap(m map[string]any, key string) map[string]any {
 	}
 	return sub
 }
+
 func putSlogAttr(root map[string]any, groups []string, a slog.Attr) {
 	a.Value = a.Value.Resolve()
 	if a.Equal(slog.Attr{}) {

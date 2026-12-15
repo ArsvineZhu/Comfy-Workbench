@@ -67,9 +67,12 @@ class RpcServerTests(unittest.TestCase):
     def test_cooperative_cancel_and_prompt_bridge(self) -> None:
         in_r, in_w = os.pipe()
         out_r, out_w = os.pipe()
-        server_in, client_in = os.fdopen(in_r, "rb", buffering=0), os.fdopen(in_w, "wb", buffering=0)
-        client_out, server_out = os.fdopen(out_r, "rb", buffering=0), os.fdopen(out_w, "wb", buffering=0)
-        server, started_cancelable = JsonRpcServer(stdin=server_in, stdout=server_out), threading.Event()
+        server_in = os.fdopen(in_r, "rb", buffering=0)
+        client_in = os.fdopen(in_w, "wb", buffering=0)
+        client_out = os.fdopen(out_r, "rb", buffering=0)
+        server_out = os.fdopen(out_w, "wb", buffering=0)
+        server = JsonRpcServer(stdin=server_in, stdout=server_out)
+        started_cancelable = threading.Event()
 
         def handle_wait_cancel(_params: JsonDict, ctx: RequestContext) -> JsonDict:
             started_cancelable.set()
@@ -153,9 +156,12 @@ class RpcServerTests(unittest.TestCase):
 
         c2s_r, c2s_w = os.pipe()
         s2c_r, s2c_w = os.pipe()
-        server_in, client_in = os.fdopen(c2s_r, "rb", buffering=0), os.fdopen(c2s_w, "wb", buffering=0)
-        client_out, server_out = os.fdopen(s2c_r, "rb"), os.fdopen(s2c_w, "wb", buffering=0)
-        server, entered = JsonRpcServer(stdin=server_in, stdout=server_out), threading.Event()
+        server_in = os.fdopen(c2s_r, "rb", buffering=0)
+        client_in = os.fdopen(c2s_w, "wb", buffering=0)
+        client_out = os.fdopen(s2c_r, "rb")
+        server_out = os.fdopen(s2c_w, "wb", buffering=0)
+        server = JsonRpcServer(stdin=server_in, stdout=server_out)
+        entered = threading.Event()
         release = threading.Event()
 
         def handle_hold(_params: JsonDict, _ctx: RequestContext) -> JsonDict:

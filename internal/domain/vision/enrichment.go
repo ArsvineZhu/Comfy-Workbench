@@ -36,7 +36,8 @@ func (s *Service) DetectWatermarks(ctx context.Context, _ auth.Access, in contra
 		return contract.VisionWatermarkView{}, err
 	}
 	wmPrefs := s.cfg.Prefs().Vision.Watermark
-	req := visionworker.DetectWatermarksRequest{ImagePath: imgPath, ModelPath: wmPath, ConfidenceMin: wmPrefs.ConfidenceMin, MaxRegions: wmPrefs.MaxRegions, PreferGPU: in.PreferGPU, AllowDirectML: true}
+	wmTuning := s.cfg.Tuning().Vision.Watermark
+	req := visionworker.DetectWatermarksRequest{ImagePath: imgPath, ModelPath: wmPath, ConfidenceMin: wmPrefs.ConfidenceMin, MaxRegions: wmTuning.MaxRegions, PreferGPU: in.PreferGPU, AllowDirectML: true}
 	if wmSpec.FullSide > 0 {
 		v := wmSpec.FullSide
 		req.FullSide = &v
@@ -92,7 +93,8 @@ func (s *Service) persistWatermarks(ctx context.Context, sha string, confirmed, 
 	if updateConfirmed {
 		colClause = "confirmed_json = excluded.confirmed_json"
 	}
-	now, resRef := formatTS(time.Now().UTC()), &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
+	now := formatTS(time.Now().UTC())
+	resRef := &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		if _, err := c.Tx().ExecContext(ctx,
 			`INSERT INTO watermark_detections (sha256, confirmed_json, candidates_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(sha256) DO UPDATE SET `+colClause+`, updated_at = excluded.updated_at`,
@@ -203,7 +205,8 @@ func (s *Service) ExtractCharacterColors(ctx context.Context, _ auth.Access, in 
 		return contract.VisionCharacterColorsOutput{}, err
 	}
 	colPrefs := s.cfg.Prefs().Vision.Colors
-	hexColors, err := s.worker.ExtractCharacterColors(ctx, visionworker.CharacterColorsRequest{ImagePath: imgPath, MaxColors: colPrefs.MaxColors, FamilyThreshold: colPrefs.FamilyThreshold, JND: colPrefs.Jnd}, nil)
+	colTuning := s.cfg.Tuning().Vision.Colors
+	hexColors, err := s.worker.ExtractCharacterColors(ctx, visionworker.CharacterColorsRequest{ImagePath: imgPath, MaxColors: colPrefs.MaxColors, FamilyThreshold: colTuning.FamilyThreshold, JND: colTuning.Jnd}, nil)
 	if err != nil {
 		return contract.VisionCharacterColorsOutput{}, err
 	}
@@ -277,7 +280,7 @@ func (s *Service) RecomputePalette(ctx context.Context, _ auth.Access, in contra
 }
 
 func (s *Service) defaultPaletteCount() int {
-	if n := s.cfg.Prefs().Studio.Preview.MaxColors; n >= 1 {
+	if n := s.cfg.Tuning().Studio.Preview.MaxColors; n >= 1 {
 		return n
 	}
 	return 1 << 2

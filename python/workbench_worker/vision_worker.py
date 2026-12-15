@@ -81,14 +81,16 @@ class VisionSessionPool:
         key = model_path.resolve()
         with self._lock:
             if self._u2net is None or self._u2net_key != key:
-                self._u2net, self._u2net_key = self._u2net_factory(key), key
+                self._u2net = self._u2net_factory(key)
+                self._u2net_key = key
             return self._u2net
 
     def get_watermark(self, model_path: Path, *, prefer_gpu: bool, allow_directml: bool) -> WatermarkDetector:
         key = (model_path.resolve(), prefer_gpu, allow_directml)
         with self._lock:
             if self._watermark is None or self._watermark_key != key:
-                self._watermark, self._watermark_key = self._watermark_factory(key[0], prefer_gpu, allow_directml), key
+                self._watermark = self._watermark_factory(key[0], prefer_gpu, allow_directml)
+                self._watermark_key = key
             return self._watermark
 
     def unload(self, model_kind: str = "all") -> list[str]:
@@ -131,11 +133,10 @@ def build_vision_server(
         config_path = _existing_file(require_str(params, "configPath"), "PixAI config")
         raw_t = require_float(params, "rawThreshold", min_value=0.0, max_value=1.0)
         gen_t = require_float(params, "generalThreshold", min_value=0.0, max_value=1.0)
-        side, nc = (
-            optional_int_none(params, "inputSide", min_value=1),
-            optional_int_none(params, "numClasses", min_value=1),
-        )
-        gpu, dml = optional_bool(params, "preferGpu", True), optional_bool(params, "allowDirectml", True)
+        side = optional_int_none(params, "inputSide", min_value=1)
+        nc = optional_int_none(params, "numClasses", min_value=1)
+        gpu = optional_bool(params, "preferGpu", True)
+        dml = optional_bool(params, "allowDirectml", True)
         ctx.check_cancelled()
         tagger = sessions.get_tagger(
             model_path, config_path, input_side=side, num_classes=nc, prefer_gpu=gpu, allow_directml=dml
@@ -150,10 +151,8 @@ def build_vision_server(
     def handle_subject_mask(params: JsonDict, ctx: RequestContext) -> JsonDict:
         image_path = _existing_file(require_str(params, "imagePath"), "Image")
         model_path = _existing_file(require_str(params, "modelPath"), "U2Net model")
-        out_path, side = (
-            Path(require_str(params, "outputMaskPath")),
-            optional_int_none(params, "inputSide", min_value=1),
-        )
+        out_path = Path(require_str(params, "outputMaskPath"))
+        side = optional_int_none(params, "inputSide", min_value=1)
         ctx.check_cancelled()
         extractor = sessions.get_u2net(model_path)
         ctx.check_cancelled()
@@ -168,14 +167,13 @@ def build_vision_server(
         model_path = _existing_file(require_str(params, "modelPath"), "Watermark model")
         conf_min = require_float(params, "confidenceMin", min_value=0.0, max_value=1.0)
         max_reg = require_int(params, "maxRegions", min_value=1)
-        full_s, crop_s = (
-            optional_int_none(params, "fullSide", min_value=1),
-            optional_int_none(params, "cropSide", min_value=1),
-        )
+        full_s = optional_int_none(params, "fullSide", min_value=1)
+        crop_s = optional_int_none(params, "cropSide", min_value=1)
         nms = optional_float_none(params, "nmsIou", min_value=0.0, max_value=1.0)
         if nms is None:
             nms = optional_float_none(params, "iouThreshold", min_value=0.0, max_value=1.0)
-        gpu, dml = optional_bool(params, "preferGpu", True), optional_bool(params, "allowDirectml", True)
+        gpu = optional_bool(params, "preferGpu", True)
+        dml = optional_bool(params, "allowDirectml", True)
         ctx.check_cancelled()
         detector = sessions.get_watermark(model_path, prefer_gpu=gpu, allow_directml=dml)
         ctx.check_cancelled()

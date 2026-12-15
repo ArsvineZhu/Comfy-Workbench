@@ -70,10 +70,15 @@ func (s *Service) syncWorkerOptions() {
 	if s.worker == nil || s.cfg == nil {
 		return
 	}
-	prefs, tun := s.cfg.Prefs().Vision.Worker, s.cfg.Tuning().External
+	prefs := s.cfg.Prefs().Vision.Worker
+	visTun := s.cfg.Tuning().Vision.Worker
+	tun := s.cfg.Tuning().External
 	opts := s.worker.Options()
-	opts.IdleTimeout, opts.CVTimeout, opts.ShutdownGrace = prefs.IdleTimeout, prefs.CvTimeout, prefs.ShutdownGrace
-	opts.StderrLimit, opts.RPCTimeout = tun.Process.StderrRing<<10, tun.Worker.RpcTimeout
+	opts.IdleTimeout = prefs.IdleTimeout
+	opts.CVTimeout = prefs.CvTimeout
+	opts.ShutdownGrace = visTun.ShutdownGrace
+	opts.StderrLimit = tun.Process.StderrRing << 10
+	opts.RPCTimeout = tun.Worker.RpcTimeout
 	s.worker.UpdateOptions(opts)
 }
 
@@ -194,7 +199,8 @@ func (s *Service) runPixAITag(ctx context.Context, imgPath string, preferGPU boo
 		return nil, "", err
 	}
 	tagPrefs := s.cfg.Prefs().Vision.Tagging
-	req := visionworker.TagRequest{ImagePath: imgPath, ModelPath: pixPath, ConfigPath: cfgPath, RawThreshold: tagPrefs.RawThreshold, GeneralThreshold: tagPrefs.GeneralThreshold, PreferGPU: preferGPU, AllowDirectML: true}
+	rawThresh := s.cfg.Tuning().Vision.Tagging.RawThreshold
+	req := visionworker.TagRequest{ImagePath: imgPath, ModelPath: pixPath, ConfigPath: cfgPath, RawThreshold: rawThresh, GeneralThreshold: tagPrefs.GeneralThreshold, PreferGPU: preferGPU, AllowDirectML: true}
 	if pixSpec.InputSide > 0 {
 		v := pixSpec.InputSide
 		req.InputSide = &v
@@ -255,23 +261,40 @@ func (s *Service) ensurePixAITags(ctx context.Context, _ auth.Access, sha, imgPa
 	return tags, nil
 }
 
-func (s *Service) Analyze(ctx context.Context, _ auth.Access, in contract.VisionAnalyzeInput) (contract.VisionAnalyzeOutput, error) {
+func (s *Service) Analyze(ctx context.Context, access auth.Access, in contract.VisionAnalyzeInput) (contract.VisionAnalyzeOutput, error) {
 	sha := strings.ToLower(strings.TrimSpace(in.SHA256))
 	if sha == "" {
 		return contract.VisionAnalyzeOutput{}, diag.NewFault(contract.ErrValidation, "sha256 is required", nil)
+	}
+	if s.worker == nil {
+		return contract.VisionAnalyzeOutput{}, diag.NewFault(contract.ErrWorkerUnavailable, "visionworker client unavailable", nil)
 	}
 	s.syncWorkerOptions()
 	imgPath, err := s.resolveImagePath(ctx, sha)
 	if err != nil {
 		return contract.VisionAnalyzeOutput{}, err
 	}
-	tags, provider, err := s.runPixAITag(ctx, imgPath, in.PreferGPU)
-	if err != nil {
-		return contract.VisionAnalyzeOutput{}, err
+
+	var skippedSteps []string
+	var tags []contract.AssetTagScore
+	var provider string
+	tags, provider, pixErr := s.runPixAITag(ctx, imgPath, in.PreferGPU)
+	if pixErr != nil {
+		if diag.CodeOf(pixErr) != contract.ErrModelNotReady {
+			return contract.VisionAnalyzeOutput{}, pixErr
+		}
+		skippedSteps = append(skippedSteps, "pixai")
 	}
-	var hasMask bool
+
+	var hasMask, u2Ready bool
 	var maskSHA, maskPath string
-	if u2Spec, u2Path, u2Err := s.resolveModel(ctx, "u2net", "u2net/u2net.onnx"); u2Err == nil {
+	if u2Spec, u2Path, u2Err := s.resolveModel(ctx, "u2net", "u2net/u2net.onnx"); u2Err != nil {
+		if diag.CodeOf(u2Err) != contract.ErrModelNotReady {
+			return contract.VisionAnalyzeOutput{}, u2Err
+		}
+		skippedSteps = append(skippedSteps, "u2net")
+	} else {
+		u2Ready = true
 		outMask := filepath.Join(s.dataDir, "assets", "masks", sha+".png")
 		if os.MkdirAll(filepath.Dir(outMask), 0o700) == nil {
 			mReq := visionworker.SubjectMaskRequest{ImagePath: imgPath, ModelPath: u2Path, OutputMaskPath: outMask}
@@ -280,7 +303,8 @@ func (s *Service) Analyze(ctx context.Context, _ auth.Access, in contract.Vision
 				mReq.InputSide = &v
 			}
 			if _, mErr := s.worker.SubjectMask(ctx, mReq, nil); mErr == nil {
-				maskPath, hasMask = outMask, true
+				maskPath = outMask
+				hasMask = true
 				if s.blobs != nil {
 					if mSha, _, bErr := s.blobs.PutFile(outMask); bErr == nil {
 						maskSHA = mSha
@@ -289,32 +313,97 @@ func (s *Service) Analyze(ctx context.Context, _ auth.Access, in contract.Vision
 			}
 		}
 	}
+
+	var wmReady bool
+	var wmCandidates []contract.WatermarkRect
+	if _, _, wmErr := s.resolveModel(ctx, "watermark_detector", "watermark/yolo11.onnx"); wmErr != nil {
+		if diag.CodeOf(wmErr) != contract.ErrModelNotReady {
+			return contract.VisionAnalyzeOutput{}, wmErr
+		}
+		skippedSteps = append(skippedSteps, "watermark")
+	} else {
+		wmReady = true
+		if wmView, wErr := s.DetectWatermarks(ctx, access, contract.VisionWatermarkDetectInput{SHA256: sha, PreferGPU: in.PreferGPU}); wErr == nil {
+			wmCandidates = wmView.Candidates
+		}
+	}
+
+	if pixErr != nil && !u2Ready && !wmReady {
+		return contract.VisionAnalyzeOutput{}, diag.NewFault(contract.ErrModelNotReady, "no vision models are installed", map[string]any{"missing": skippedSteps})
+	}
+
 	palettes := s.computePalettes(ctx, imgPath, maskPath, 1.0/2.0, s.defaultPaletteCount())
 	if len(palettes) > 0 {
 		_ = s.persistPalettesFile(sha, palettes)
 	}
-	lvl, score := s.evaluateTagSafety(tags)
-	sig, now, resRef := s.ThresholdSignature(), formatTS(time.Now().UTC()), &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
-	if err := s.work.Change(ctx, func(c *work.Change) error {
-		if err := persistVisionTagsTx(ctx, c.Tx(), sha, provider, hasMask, maskSHA, now, tags); err != nil {
-			return err
+	var charColors []contract.CharacterColor
+	if ccOut, ccErr := s.ExtractCharacterColors(ctx, access, contract.VisionCharacterColorsInput{SHA256: sha}); ccErr == nil {
+		charColors = ccOut.Colors
+	}
+
+	var lvl contract.SafetyLevel
+	var score float64
+	var safetySource contract.SafetySource
+	if pixErr == nil {
+		lvl, score = s.evaluateTagSafety(tags)
+		safetySource = contract.SafetySourcePixAI
+	} else {
+		if fLvl, fScore, fErr := s.fastScreenFile(imgPath); fErr == nil {
+			lvl, score, safetySource = fLvl, fScore, contract.SafetySourceFast
 		}
-		if _, err := c.Tx().ExecContext(ctx, `INSERT INTO media_nsfw_cache (sha256, threshold_sig, level, score, source, evaluated_at) VALUES (?, ?, ?, ?, 'pixai', ?) ON CONFLICT(sha256, threshold_sig) DO UPDATE SET level = excluded.level, score = excluded.score, source = excluded.source, evaluated_at = excluded.evaluated_at`,
-			sha, sig, string(lvl), score, now); err != nil {
-			return err
+	}
+	sig := s.ThresholdSignature()
+	now := formatTS(time.Now().UTC())
+	resRef := &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
+	if err := s.work.Change(ctx, func(c *work.Change) error {
+		if pixErr == nil {
+			if err := persistVisionTagsTx(ctx, c.Tx(), sha, provider, hasMask, maskSHA, now, tags); err != nil {
+				return err
+			}
+		} else if hasMask {
+			if _, mErr := c.Tx().ExecContext(ctx, `INSERT INTO vision_analyses (sha256, analyzed_at, provider, has_fg_mask, mask_blob_sha256) VALUES (?, ?, '', 1, ?) ON CONFLICT(sha256) DO UPDATE SET has_fg_mask = 1, mask_blob_sha256 = excluded.mask_blob_sha256, analyzed_at = excluded.analyzed_at`,
+				sha, now, maskSHA); mErr != nil {
+				return mErr
+			}
+		}
+		if safetySource != "" {
+			if _, err := c.Tx().ExecContext(ctx, `INSERT INTO media_nsfw_cache (sha256, threshold_sig, level, score, source, evaluated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sha256, threshold_sig) DO UPDATE SET level = excluded.level, score = excluded.score, source = excluded.source, evaluated_at = excluded.evaluated_at WHERE media_nsfw_cache.source != 'pixai' OR excluded.source = 'pixai'`,
+				sha, sig, string(lvl), score, string(safetySource), now); err != nil {
+				return err
+			}
 		}
 		c.Emit(contract.EventResourceChanged{Resource: *resRef, Action: "updated"}, []string{"vision", "assets"}, resRef, contract.SensMetadata)
 		return nil
 	}); err != nil {
 		return contract.VisionAnalyzeOutput{}, err
 	}
-	if err := s.syncAssetsAutoTags(ctx, sha, tags); err != nil {
-		return contract.VisionAnalyzeOutput{}, err
+	if pixErr == nil {
+		if err := s.syncAssetsAutoTags(ctx, sha, tags); err != nil {
+			return contract.VisionAnalyzeOutput{}, err
+		}
 	}
 	if err := s.syncAssetsPalettes(ctx, sha, palettes); err != nil {
 		return contract.VisionAnalyzeOutput{}, err
 	}
-	return contract.VisionAnalyzeOutput{SHA256: sha, Provider: provider, AutoTags: tags, Palettes: palettes, HasMask: hasMask, MaskSHA256: maskSHA}, nil
+	safetyView, _ := s.ResolveSafety(ctx, sha)
+	if tags == nil {
+		tags = []contract.AssetTagScore{}
+	}
+	if palettes == nil {
+		palettes = []contract.AssetPalette{}
+	}
+	return contract.VisionAnalyzeOutput{
+		SHA256:              sha,
+		Provider:            provider,
+		AutoTags:            tags,
+		Palettes:            palettes,
+		HasMask:             hasMask,
+		MaskSHA256:          maskSHA,
+		Safety:              safetyView,
+		WatermarkCandidates: wmCandidates,
+		CharacterColors:     charColors,
+		SkippedSteps:        skippedSteps,
+	}, nil
 }
 
 func persistVisionTagsTx(ctx context.Context, tx *sql.Tx, sha, provider string, hasMask bool, maskSHA, now string, tags []contract.AssetTagScore) error {
@@ -408,7 +497,8 @@ func (s *Service) ReadEffectiveTags(ctx context.Context, sha string) ([]string, 
 			added = append(added, key)
 		}
 	}
-	seen, out := map[string]bool{}, []string{}
+	seen := map[string]bool{}
+	out := []string{}
 	for _, ts := range autoTags {
 		if strings.HasPrefix(strings.ToLower(ts.Category), "rating") || strings.HasPrefix(strings.ToLower(ts.Tag), "rating:") {
 			continue

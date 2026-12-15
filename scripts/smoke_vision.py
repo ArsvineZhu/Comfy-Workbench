@@ -20,7 +20,8 @@ from typing import IO, cast
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MANIFEST, DEFAULT_REGISTRY = ROOT / "manifest.toml", ROOT / "config" / "registry.toml"
+DEFAULT_MANIFEST = ROOT / "manifest.toml"
+DEFAULT_REGISTRY = ROOT / "config" / "registry.toml"
 DEFAULT_CACHE_DIR = ROOT / ".cache" / "smoke-data" / "vision_models"
 DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 SYNTHETIC_SIDE = 768
@@ -61,12 +62,16 @@ def load_manifest_vision_models(manifest_path: Path) -> dict[str, VisionModelAss
     doc = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(section := doc.get("vision_models"), dict):
         raise ValueError(f"{manifest_path}: missing [vision_models] table")
-    section_map, assets = cast("dict[str, object]", section), dict[str, VisionModelAsset]()
+    section_map = cast("dict[str, object]", section)
+    assets = dict[str, VisionModelAsset]()
     for key in REQUIRED_MODEL_KEYS:
         if not isinstance(raw_entry := section_map.get(key), dict):
             raise ValueError(f"{manifest_path}: missing [vision_models.{key}]")
         e = cast("dict[str, object]", raw_entry)
-        name, rel, url, sha = e.get("name"), e.get("path"), e.get("url"), e.get("sha256")
+        name = e.get("name")
+        rel = e.get("path")
+        url = e.get("url")
+        sha = e.get("sha256")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"{manifest_path}: [vision_models.{key}].name invalid")
         if not isinstance(rel, str) or not rel.strip() or rel.startswith("/") or ".." in rel:
@@ -181,7 +186,9 @@ def ensure_cached_asset(
 
 def generate_synthetic_png(path: Path, *, side: int = SYNTHETIC_SIDE) -> Path:
     image = Image.new("RGB", (side, side), (232, 238, 248))
-    draw, band, c = ImageDraw.Draw(image), max(1, side // 16), side // 2
+    draw = ImageDraw.Draw(image)
+    band = max(1, side // 16)
+    c = side // 2
     for idx in range(16):
         s = 235 - idx * 4
         draw.rectangle((0, idx * band, side - 1, side if idx == 15 else (idx + 1) * band), fill=(s, s + 8, 246))
@@ -222,7 +229,8 @@ def _assert_smoke_outputs(
     side: int,
     thresholds: SmokeThresholds,
 ) -> tuple[int, int]:
-    cats, tag_prov = tag_res.get("categories"), tag_res.get("providersUsed")
+    cats = tag_res.get("categories")
+    tag_prov = tag_res.get("providersUsed")
     if not isinstance(cats, dict) or not isinstance(tag_prov, list) or not tag_prov:
         raise AssertionError(f"Invalid vision.tag response: {tag_res!r}")
     tag_count = 0
@@ -245,7 +253,8 @@ def _assert_smoke_outputs(
     with Image.open(mask_path) as mask_img:
         if mask_img.size != (side, side) or mask_img.mode != "L":
             raise AssertionError(f"Unexpected mask PNG: size={mask_img.size}, mode={mask_img.mode}")
-    boxes, wm_prov = wm_res.get("boxes"), wm_res.get("providersUsed")
+    boxes = wm_res.get("boxes")
+    wm_prov = wm_res.get("providersUsed")
     if not isinstance(boxes, list) or not isinstance(wm_prov, list) or not wm_prov:
         raise AssertionError(f"Invalid detect_watermarks response: {wm_res!r}")
     if len(box_list := cast("list[object]", boxes)) > thresholds.watermark_max_boxes:
@@ -253,7 +262,8 @@ def _assert_smoke_outputs(
     for raw_box in box_list:
         box = cast("dict[str, object]", raw_box) if isinstance(raw_box, dict) else {}
         for key in ("x", "y", "w", "h", "confidence"):
-            val, lo = box.get(key), thresholds.watermark_conf_min - 1e-6 if key == "confidence" else 0.0
+            val = box.get(key)
+            lo = thresholds.watermark_conf_min - 1e-6 if key == "confidence" else 0.0
             if (
                 isinstance(val, bool)
                 or not isinstance(val, int | float)
@@ -275,11 +285,13 @@ def run_vision_worker_smoke(
     side: int = SYNTHETIC_SIDE,
     extra_pythonpath: Path | None = None,
 ) -> dict[str, object]:
-    env, py_root = dict(os.environ), str((extra_pythonpath or (ROOT / "python")).resolve())
+    env = dict(os.environ)
+    py_root = str((extra_pythonpath or (ROOT / "python")).resolve())
     env["PYTHONPATH"] = f"{py_root}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else py_root
     with tempfile.TemporaryDirectory(prefix="wb-smoke-vision-") as tmp:
         tmp_dir = Path(tmp)
-        img_p, mask_p = generate_synthetic_png(tmp_dir / "synthetic_768.png", side=side), tmp_dir / "subject_mask.png"
+        img_p = generate_synthetic_png(tmp_dir / "synthetic_768.png", side=side)
+        mask_p = tmp_dir / "subject_mask.png"
         proc = subprocess.Popen(
             [python_exe, "-m", worker_module],
             stdin=subprocess.PIPE,
@@ -292,13 +304,18 @@ def run_vision_worker_smoke(
             proc.kill()
             proc.wait(timeout=5.0)
             raise RuntimeError("Failed to open stdio pipes for vision_worker")
-        p_in, p_out, p_err, err_buf = proc.stdin, proc.stdout, proc.stderr, cast("list[bytes]", [])
+        p_in = proc.stdin
+        p_out = proc.stdout
+        p_err = proc.stderr
+        err_buf = cast("list[bytes]", [])
         err_t = threading.Thread(
             target=lambda: [err_buf.append(c) for c in iter(lambda: p_err.read(4096), b"")], daemon=True
         )
         err_t.start()
         try:
-            pixai, u2, wm = assets["pixai_onnx"], assets["u2net"], assets["watermark_detector"]
+            pixai = assets["pixai_onnx"]
+            u2 = assets["u2net"]
+            wm = assets["watermark_detector"]
             tag_p: dict[str, object] = {
                 "imagePath": str(img_p),
                 "modelPath": str(model_paths["pixai_onnx"]),

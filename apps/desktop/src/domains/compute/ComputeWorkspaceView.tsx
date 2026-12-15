@@ -1,449 +1,585 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, Cloud, Cpu, KeyRound, Link2, Plus, RefreshCw } from "lucide-react";
 import type {
+  ComputeColabAuthStartOutput,
   ComputeColabTunnelView,
-  ComputeInstanceView,
   ComputeSshKeyView,
-  JobOutputLine,
   JobView,
-  RemoteExecOutput,
-  RemoteSessionState,
+  TaggedEvent,
 } from "@comfy-workbench/protocol";
-import { Cloud, RefreshCw } from "lucide-react";
-import { subscribeEvents } from "../../infra/ipc";
 import { useI18n } from "../../infra/i18n";
-import { useOpMutation, useOpQuery } from "../../infra/query";
-import { Badge, Button, SegmentedControl } from "../../ui";
-import { ComputeColabPanel } from "./ComputeColabPanel";
+import { subscribeEvents } from "../../infra/ipc";
+import { useWorkspaceNavigation } from "../../infra/navigation";
+import { useLiveJobOutputs, useOpMutation, useOpQuery } from "../../infra/query";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  HubPageHeader,
+  SegmentedControl,
+  formatWorkbenchError,
+} from "../../ui";
+import "../../styles/domains/compute.css";
+import { ComputeColabPanel, ComputeCreateColabDialog } from "./ComputeColabPanel";
+import { GoogleAuthDialog } from "./ComputeGoogleAuthDialog";
 import { ComputeJobMonitorCard } from "./ComputeJobMonitorCard";
 import { ComputeLocalSupervisorPanel } from "./ComputeLocalSupervisorPanel";
 import { ComputeModelsPanel } from "./ComputeModelsPanel";
 import { ComputePreflightHeader } from "./ComputePreflightHeader";
-import { type ComputeSectionTab, type ComputeToast, formatComputeError, resolveLocalInstance, tx } from "./computeTypes";
-import "@/styles/domains/compute.css";
+import { resolveLocalInstance, type ComputeSectionTab } from "./computeTypes";
 
-const EMPTY_INSTANCES: readonly ComputeInstanceView[] = [];
+export function ComputeWorkspaceView() {
+  const { t } = useI18n();
+  const { notify } = useWorkspaceNavigation();
 
-interface ComputeModelFilterState {
-  readonly groupFilter: string;
-  readonly tierFilter: string;
-  readonly installedOnly: boolean;
-}
-
-interface ColabRuntimeViewState {
-  readonly sessionState: RemoteSessionState | null;
-  readonly sshKeyView: ComputeSshKeyView | null;
-  readonly tunnelView: ComputeColabTunnelView | null;
-  readonly shareExecOutput: RemoteExecOutput | null;
-}
-
-interface ComputeJobMonitorState {
-  readonly trackedJob: JobView | null;
-  readonly lines: readonly JobOutputLine[];
-}
-
-export function ComputeWorkspaceView(): React.JSX.Element {
-  const { locale, t } = useI18n();
-  const queryClient = useQueryClient();
-  const toastSeqRef = useRef(0);
-
-  const [section, setSection] = useState<ComputeSectionTab>("overview");
-  const [modelFilters, setModelFilters] = useState<ComputeModelFilterState>({
-    groupFilter: "all",
-    tierFilter: "all",
-    installedOnly: false,
+  const [activeTab, setActiveTab] = useState<ComputeSectionTab>("overview");
+  const [dialogs, setDialogs] = useState<{
+    authOpen: boolean;
+    createColabOpen: boolean;
+    extOpen: boolean;
+    releaseSession: string | null;
+  }>({
+    authOpen: false,
+    createColabOpen: false,
+    extOpen: false,
+    releaseSession: null,
   });
-  const [colabRuntime, setColabRuntime] = useState<ColabRuntimeViewState>({
-    sessionState: null,
-    sshKeyView: null,
-    tunnelView: null,
-    shareExecOutput: null,
+  const [colabState, setColabState] = useState<{
+    authFlow: ComputeColabAuthStartOutput | null;
+    sshKeyInfo: ComputeSshKeyView | null;
+    activeTunnel: ComputeColabTunnelView | null;
+    shareUrls: Record<string, string>;
+  }>({
+    authFlow: null,
+    sshKeyInfo: null,
+    activeTunnel: null,
+    shareUrls: {},
   });
-  const [jobMonitor, setJobMonitor] = useState<ComputeJobMonitorState>({
-    trackedJob: null,
-    lines: [],
-  });
-  const [toast, setToast] = useState<ComputeToast | null>(null);
-
-  const { groupFilter, tierFilter, installedOnly } = modelFilters;
-
-  const pushToast = useCallback((message: string, tone: "default" | "error" = "default", traceId?: string) => {
-    toastSeqRef.current += 1;
-    setToast({ id: toastSeqRef.current, message, tone, traceId });
-  }, []);
+  const [monitoredJob, setMonitoredJob] = useState<JobView | null>(null);
+  const [downloadingModels, setDownloadingModels] = useState<Readonly<Record<string, JobView>>>({});
 
   const reportError = useCallback(
     (err: unknown) => {
-      const formatted = formatComputeError(err);
-      pushToast(formatted.message, "error", formatted.traceId);
+      const formatted = formatWorkbenchError(err);
+      notify(formatted.message, "error", undefined, { traceId: formatted.traceId });
     },
-    [pushToast],
+    [notify],
   );
-
-  const invalidateComputeAndModels = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ["compute"] });
-    void queryClient.invalidateQueries({ queryKey: ["models"] });
-  }, [queryClient]);
-
-  useEffect(() => {
-    return subscribeEvents((ev) => {
-      if (ev.domains.includes("compute") || ev.domains.includes("models") || ev.event.kind === "computeUpdated") {
-        invalidateComputeAndModels();
-      }
-      if (ev.event.kind === "jobUpdated") {
-        const incoming = ev.event.job;
-        setJobMonitor((prev) => {
-          if (prev.trackedJob && prev.trackedJob.id === incoming.id) {
-            return { ...prev, trackedJob: incoming };
-          }
-          if (incoming.domain === "remoteSession" || incoming.domain === "network") {
-            return { trackedJob: incoming, lines: prev.trackedJob?.id === incoming.id ? prev.lines : [] };
-          }
-          return prev;
-        });
-        invalidateComputeAndModels();
-      } else if (ev.event.kind === "jobOutput") {
-        const line = ev.event.output;
-        setJobMonitor((prev) =>
-          prev.trackedJob && prev.trackedJob.id === line.jobId
-            ? { ...prev, lines: [...prev.lines.slice(-199), line] }
-            : prev,
-        );
-      } else if (ev.event.kind === "jobPrompt") {
-        const { jobId, prompt } = ev.event;
-        setJobMonitor((prev) =>
-          prev.trackedJob && prev.trackedJob.id === jobId
-            ? { ...prev, trackedJob: { ...prev.trackedJob, status: "waitingInput", pendingPrompt: prompt } }
-            : prev,
-        );
-      }
-    });
-  }, [invalidateComputeAndModels]);
 
   const statusQuery = useOpQuery("compute.status", {});
   const preflightQuery = useOpQuery("compute.preflight", {});
-
-  const modelsListInput = useMemo(
-    () => ({
-      ...(groupFilter !== "all" ? { group: groupFilter } : {}),
-      ...(tierFilter !== "all" ? { tier: tierFilter } : {}),
-      ...(installedOnly ? { installedOnly: true } : {}),
-    }),
-    [groupFilter, installedOnly, tierFilter],
-  );
-  const modelsQuery = useOpQuery("models.list", modelsListInput);
+  const modelsQuery = useOpQuery("models.list", {});
   const stageProfilesQuery = useOpQuery("models.stageProfiles", {});
   const visionSpecsQuery = useOpQuery("models.visionSpecs", {});
 
-  const setActiveMut = useOpMutation("compute.setActive");
-  const localStartMut = useOpMutation("compute.local.start");
-  const localStopMut = useOpMutation("compute.local.stop");
+  const refetchStatus = statusQuery.refetch;
+  const refetchModels = modelsQuery.refetch;
+  const refetchVisionSpecs = visionSpecsQuery.refetch;
+
+  useEffect(() => {
+    const unsub = subscribeEvents((ev: TaggedEvent) => {
+      if (ev.event.kind === "computeUpdated") {
+        void refetchStatus();
+      } else if (ev.event.kind === "jobUpdated") {
+        const job = ev.event.job;
+        if (
+          job.kind.startsWith("compute.") ||
+          job.kind.startsWith("models.") ||
+          (monitoredJob && job.id === monitoredJob.id)
+        ) {
+          setMonitoredJob(job);
+          if (job.kind === "models.download") {
+            const modelId = job.resource?.id || job.label.replace(/^models\.download:/, "");
+            if (modelId) {
+              setDownloadingModels((prev) => {
+                if (job.status === "queued" || job.status === "running") {
+                  return { ...prev, [modelId]: job };
+                }
+                if (!(modelId in prev)) return prev;
+                const next = { ...prev };
+                delete next[modelId];
+                return next;
+              });
+            }
+          }
+          if (job.status === "succeeded") {
+            void refetchStatus();
+            void refetchModels();
+            void refetchVisionSpecs();
+          }
+        }
+      }
+    });
+    return unsub;
+  }, [monitoredJob, refetchModels, refetchStatus, refetchVisionSpecs]);
+
+  const liveOutputs = useLiveJobOutputs(monitoredJob?.id);
+  const jobLogLines = liveOutputs.map((l) => l.line);
+
+  const setActiveMut = useOpMutation("compute.setActive", { invalidateDomains: ["compute"] });
+  const localStartMut = useOpMutation("compute.local.start", { invalidateDomains: ["compute"] });
+  const localStopMut = useOpMutation("compute.local.stop", { invalidateDomains: ["compute"] });
   const authStartMut = useOpMutation("compute.colab.authStart");
-  const authCompleteMut = useOpMutation("compute.colab.authComplete");
-  const createSshKeyMut = useOpMutation("compute.colab.createSshKey");
-  const colabUpMut = useOpMutation("compute.colab.up");
+  const authStartMutateRef = useRef(authStartMut.mutateAsync);
+  authStartMutateRef.current = authStartMut.mutateAsync;
+  const reportErrorRef = useRef(reportError);
+  reportErrorRef.current = reportError;
+
+  const handleStartAuth = useCallback(async () => {
+    try {
+      const flow = await authStartMutateRef.current({});
+      setColabState((prev) => ({ ...prev, authFlow: flow }));
+    } catch (err) {
+      reportErrorRef.current(err);
+      throw err;
+    }
+  }, []);
+
+  const handleResetAuthFlow = useCallback(() => {
+    setColabState((prev) => (prev.authFlow ? { ...prev, authFlow: null } : prev));
+  }, []);
+  const authCompleteMut = useOpMutation("compute.colab.authComplete", {
+    invalidateDomains: ["compute"],
+  });
+  const sshKeyMut = useOpMutation("compute.colab.createSshKey");
+  const colabUpMut = useOpMutation("compute.colab.up", { invalidateDomains: ["compute"] });
   const colabStageMut = useOpMutation("compute.colab.stage");
-  const colabTunnelMut = useOpMutation("compute.colab.tunnel");
+  const colabTunnelMut = useOpMutation("compute.colab.tunnel", {
+    invalidateDomains: ["compute"],
+  });
   const colabShareMut = useOpMutation("compute.colab.share");
-  const colabStopMut = useOpMutation("compute.colab.stop");
-  const scanModelsMut = useOpMutation("models.scan");
-  const verifyModelMut = useOpMutation("models.verify");
-  const downloadModelMut = useOpMutation("models.download");
-  const deleteModelMut = useOpMutation("models.delete");
+  const colabStopMut = useOpMutation("compute.colab.stop", { invalidateDomains: ["compute"] });
+
+  const scanModelsMut = useOpMutation("models.scan", {
+    invalidateDomains: ["models", "compute"],
+  });
+  const verifyModelMut = useOpMutation("models.verify", { invalidateDomains: ["models"] });
+  const downloadModelMut = useOpMutation("models.download", { invalidateDomains: ["models"] });
+  const deleteModelMut = useOpMutation("models.delete", { invalidateDomains: ["models"] });
+
   const jobApproveMut = useOpMutation("job.approve");
   const jobRejectMut = useOpMutation("job.reject");
   const jobInputMut = useOpMutation("job.input");
   const jobCancelMut = useOpMutation("job.cancel");
 
-  const anyBusy =
-    setActiveMut.isPending || localStartMut.isPending || localStopMut.isPending ||
-    authStartMut.isPending || authCompleteMut.isPending || createSshKeyMut.isPending ||
-    colabUpMut.isPending || colabStageMut.isPending || colabTunnelMut.isPending ||
-    colabShareMut.isPending || colabStopMut.isPending || scanModelsMut.isPending ||
-    verifyModelMut.isPending || downloadModelMut.isPending || deleteModelMut.isPending ||
-    jobApproveMut.isPending || jobRejectMut.isPending || jobInputMut.isPending || jobCancelMut.isPending;
+  const busy = [
+    setActiveMut,
+    localStartMut,
+    localStopMut,
+    authStartMut,
+    authCompleteMut,
+    sshKeyMut,
+    colabUpMut,
+    colabStageMut,
+    colabTunnelMut,
+    colabShareMut,
+    colabStopMut,
+    scanModelsMut,
+    verifyModelMut,
+    downloadModelMut,
+    deleteModelMut,
+    jobApproveMut,
+    jobRejectMut,
+    jobInputMut,
+    jobCancelMut,
+  ].some((m) => m.isPending);
 
-  const instances = statusQuery.data?.instances ?? EMPTY_INSTANCES;
-  const activeId = statusQuery.data?.activeId ?? "";
-  const preflight = preflightQuery.data;
-  const localInstance = useMemo(() => resolveLocalInstance(instances, t("compute.localTitle")), [instances, t]);
-  const colabInstances = useMemo(() => instances.filter((inst) => inst.kind === "colab"), [instances]);
-
-  const registerJob = (job: JobView, msg: string) => {
-    setJobMonitor({ trackedJob: job, lines: [] });
-    pushToast(job.status === "awaitingApproval" ? `${msg} — awaiting owner approval` : msg);
-  };
-
-  const handleCopyText = (value: string, label: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(value).catch(() => undefined);
+  const guarded = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      reportError(err);
     }
-    pushToast(`${t("common.copied")}: ${label}`);
   };
 
-  const tabOptions: readonly { value: ComputeSectionTab; label: string }[] = [
-    { value: "overview", label: tx(locale, "总览与本机监管", "Overview & Local") },
-    { value: "colab", label: tx(locale, "Colab 云端与 SSH 隧道", "Colab & SSH Tunnel") },
-    { value: "models", label: tx(locale, "模型库存与预热档位", "Models & Stage Profiles") },
-  ];
+  const instances = statusQuery.data?.instances ?? [];
+  const onlineCount = instances.filter((i) => i.online).length;
+  const localInstance = resolveLocalInstance(instances, t("compute.localTitle"));
+  const colabAuthed = Boolean(preflightQuery.data?.colabAuthed);
+
+  const handleCopyText = (value: string) => {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value);
+    }
+    notify(t("common.copied"));
+  };
 
   return (
     <div className="compute-workspace">
-      <header className="compute-topbar">
-        <div className="compute-topbar__title-wrap">
-          <Cloud className="h-4 w-4 text-[var(--geist-blue)]" />
-          <h1 className="compute-topbar__title">{t("compute.title")}</h1>
-          <Badge variant={preflight?.colabAuthed ? "green" : "outline"}>
-            {preflight?.colabAuthed ? t("compute.quotaPillAuthOnly") : t("compute.quotaPillMissing")}
+      <HubPageHeader
+        icon={Cpu}
+        title={t("compute.title")}
+        tip={t("compute.tip")}
+        badge={
+          <Badge variant={onlineCount > 0 ? "green" : "outline"}>
+            {t("compute.onlineCount", { count: onlineCount })}
           </Badge>
-          <SegmentedControl size="sm" value={section} onValueChange={setSection} options={tabOptions} aria-label="Compute workspace tabs" />
-        </div>
-        <Button size="sm" variant="outline" disabled={anyBusy} onClick={invalidateComputeAndModels}>
+        }
+        context={
+          <button
+            type="button"
+            className="compute-quota-pill"
+            onClick={() => setDialogs((prev) => ({ ...prev, authOpen: true }))}
+          >
+            <span
+              className={`compute-instance-card__dot ${
+                colabAuthed ? "compute-instance-card__dot--online" : ""
+              }`}
+            />
+            <span>
+              {colabAuthed ? t("compute.quotaPillAuthOnly") : t("compute.quotaPillMissing")}
+            </span>
+          </button>
+        }
+      >
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setDialogs((prev) => ({ ...prev, extOpen: true }))}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          <span>{t("compute.extConnectBtn")}</span>
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            void statusQuery.refetch();
+            void preflightQuery.refetch();
+            void modelsQuery.refetch();
+            void stageProfilesQuery.refetch();
+            void visionSpecsQuery.refetch();
+          }}
+        >
           <RefreshCw className="h-3.5 w-3.5" />
           <span>{t("common.refresh")}</span>
         </Button>
-      </header>
-      {toast ? (
-        <div className="compute-toast" data-tone={toast.tone} role="status">
-          <span>{toast.message}{toast.traceId ? ` [trace: ${toast.traceId}]` : ""}</span>
-          <Button size="sm" variant="ghost" onClick={() => setToast(null)}>{t("common.close")}</Button>
-        </div>
-      ) : null}
+        <Button
+          size="sm"
+          variant="primary"
+          onClick={() => setDialogs((prev) => ({ ...prev, createColabOpen: true }))}
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>{t("compute.newColabBtn")}</span>
+        </Button>
+      </HubPageHeader>
+
       <div className="compute-scroll">
         <div className="compute-container">
-          {jobMonitor.trackedJob ? (
+          {preflightQuery.data && !colabAuthed ? (
+            <div className="compute-setup-banner">
+              <div className="compute-setup-banner__text">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--geist-amber)]" />
+                <div>
+                  <div className="compute-setup-banner__title">{t("compute.setupNeededTitle")}</div>
+                  <div className="compute-setup-banner__desc">{t("compute.setupNeededDesc")}</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => setDialogs((prev) => ({ ...prev, authOpen: true }))}
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  <span>{t("compute.login")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void sshKeyMut
+                      .mutateAsync({ keyName: "id_ed25519_colab", overwrite: false })
+                      .then((out) => {
+                        setColabState((prev) => ({ ...prev, sshKeyInfo: out }));
+                        notify(t("compute.sshCreated"));
+                      })
+                      .catch(reportError)
+                  }
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>{t("compute.generateKey")}</span>
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {monitoredJob ? (
             <ComputeJobMonitorCard
-              job={jobMonitor.trackedJob}
-              lines={[...jobMonitor.lines]}
-              busy={anyBusy}
-              onApprove={async (jobId) => {
+              job={monitoredJob}
+              logLines={jobLogLines}
+              busy={busy}
+              onApprove={async (id) => {
                 try {
-                  const updated = await jobApproveMut.mutateAsync({ id: jobId });
-                  setJobMonitor((prev) => ({ ...prev, trackedJob: updated }));
-                  invalidateComputeAndModels();
-                  pushToast(t("agent.approvedToast"));
+                  setMonitoredJob(await jobApproveMut.mutateAsync({ id }));
+                  notify(t("agent.approvedToast"));
                 } catch (err) {
                   reportError(err);
                 }
               }}
-              onReject={async (jobId) => {
+              onReject={async (id) => {
                 try {
-                  const updated = await jobRejectMut.mutateAsync({ id: jobId });
-                  setJobMonitor((prev) => ({ ...prev, trackedJob: updated }));
-                  invalidateComputeAndModels();
-                  pushToast(t("agent.rejectedToast"));
+                  setMonitoredJob(await jobRejectMut.mutateAsync({ id }));
+                  notify(t("agent.rejectedToast"));
                 } catch (err) {
                   reportError(err);
                 }
               }}
-              onSubmitPromptInput={async (jobId, promptId, value) => {
+              onReplyInput={async (id, value) => {
                 try {
-                  await jobInputMut.mutateAsync({ id: jobId, ...(promptId ? { promptId } : {}), value });
+                  await jobInputMut.mutateAsync({ id, value });
                 } catch (err) {
                   reportError(err);
                 }
               }}
-              onCancel={async (jobId) => {
+              onCancel={async (id) => {
                 try {
-                  const updated = await jobCancelMut.mutateAsync({ id: jobId });
-                  setJobMonitor((prev) => ({ ...prev, trackedJob: updated }));
-                  invalidateComputeAndModels();
+                  await jobCancelMut.mutateAsync({ id });
                 } catch (err) {
                   reportError(err);
                 }
               }}
-              onDismiss={() => setJobMonitor({ trackedJob: null, lines: [] })}
+              onDismiss={() => setMonitoredJob(null)}
             />
           ) : null}
-          {section === "overview" ? (
-            <>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SegmentedControl<ComputeSectionTab>
+              size="sm"
+              value={activeTab}
+              onValueChange={setActiveTab}
+              aria-label={t("compute.tabAria")}
+              options={[
+                { value: "overview", label: t("compute.tabOverview") },
+                { value: "colab", label: t("compute.tabColab") },
+                { value: "models", label: t("compute.tabModels") },
+              ]}
+            />
+          </div>
+
+          {activeTab === "overview" ? (
+            <div className="space-y-3">
               <ComputePreflightHeader
-                preflight={preflight}
-                activeId={activeId}
-                instances={instances}
-                busy={anyBusy}
-                onSetActive={async (payload) => {
-                  try {
-                    const selected = await setActiveMut.mutateAsync(payload);
-                    invalidateComputeAndModels();
-                    pushToast(t("instance.switched", { name: selected.name || selected.id }));
-                  } catch (err) {
-                    reportError(err);
-                  }
-                }}
+                status={statusQuery.data}
+                preflight={preflightQuery.data}
+                shareUrlsBySession={colabState.shareUrls}
+                extDialogOpen={dialogs.extOpen}
+                busy={busy}
+                onExtDialogOpenChange={(extOpen) => setDialogs((prev) => ({ ...prev, extOpen }))}
+                onSetActive={(input) =>
+                  guarded(async () => {
+                    const next = await setActiveMut.mutateAsync(input);
+                    notify(t("instance.switched", { name: next.name || next.id }));
+                  })
+                }
+                onReconnectTunnel={(sessionName) =>
+                  void guarded(async () => {
+                    const out = await colabTunnelMut.mutateAsync({ sessionName, localPort: 8188 });
+                    setColabState((prev) => ({ ...prev, activeTunnel: out }));
+                    notify(t("compute.tunnelOnline", { url: out.baseUrl }));
+                  })
+                }
+                onCreateShare={() => setActiveTab("colab")}
+                onReleaseSession={(releaseSession) =>
+                  setDialogs((prev) => ({ ...prev, releaseSession }))
+                }
+                onStartLocal={() =>
+                  void guarded(async () => {
+                    const out = await localStartMut.mutateAsync({ host: "127.0.0.1", port: 8188 });
+                    notify(t("compute.localStarted", { url: out.baseUrl }));
+                  })
+                }
+                onStopLocal={() =>
+                  void guarded(async () => {
+                    await localStopMut.mutateAsync({});
+                    notify(t("compute.localStopped"));
+                  })
+                }
+                onCopyText={handleCopyText}
               />
+
               <ComputeLocalSupervisorPanel
                 localInstance={localInstance}
-                localGpuAvailable={Boolean(preflight?.localGpuAvailable)}
-                busy={anyBusy}
-                onStartLocal={async (input) => {
-                  try {
-                    const inst = await localStartMut.mutateAsync(input);
-                    invalidateComputeAndModels();
-                    pushToast(t("compute.localStarted", { url: inst.baseUrl }));
-                  } catch (err) {
-                    reportError(err);
-                  }
-                }}
-                onStopLocal={async () => {
-                  try {
+                localGpuAvailable={Boolean(preflightQuery.data?.localGpuAvailable)}
+                starting={localStartMut.isPending}
+                stopping={localStopMut.isPending}
+                activating={setActiveMut.isPending}
+                onStartLocal={(input) =>
+                  guarded(async () => {
+                    const out = await localStartMut.mutateAsync(input);
+                    notify(t("compute.localStarted", { url: out.baseUrl }));
+                  })
+                }
+                onStopLocal={() =>
+                  guarded(async () => {
                     await localStopMut.mutateAsync({});
-                    invalidateComputeAndModels();
-                    pushToast(t("compute.localStopped"));
-                  } catch (err) {
-                    reportError(err);
-                  }
-                }}
-                onSetActive={async () => {
-                  try {
-                    const inst = await setActiveMut.mutateAsync({ id: localInstance.id, kind: "local", name: localInstance.name, baseUrl: localInstance.baseUrl });
-                    invalidateComputeAndModels();
-                    pushToast(t("instance.switched", { name: inst.name || inst.id }));
-                  } catch (err) {
-                    reportError(err);
-                  }
-                }}
+                    notify(t("compute.localStopped"));
+                  })
+                }
+                onSetActive={() =>
+                  guarded(async () => {
+                    await setActiveMut.mutateAsync({
+                      id: localInstance.id,
+                      kind: "local",
+                      name: localInstance.name,
+                      baseUrl: localInstance.baseUrl,
+                    });
+                    notify(t("instance.switched", { name: localInstance.name }));
+                  })
+                }
               />
-            </>
-          ) : null}
-          {section === "colab" ? (
+            </div>
+          ) : activeTab === "colab" ? (
             <ComputeColabPanel
-              colabAuthed={Boolean(preflight?.colabAuthed)}
-              colabInstances={colabInstances}
+              colabAuthed={colabAuthed}
               stageProfiles={stageProfilesQuery.data?.profiles ?? []}
-              sessionState={colabRuntime.sessionState}
-              sshKeyView={colabRuntime.sshKeyView}
-              tunnelView={colabRuntime.tunnelView}
-              shareExecOutput={colabRuntime.shareExecOutput}
-              busy={anyBusy}
-              onAuthStart={async () => {
-                try {
-                  return await authStartMut.mutateAsync({});
-                } catch (err) {
-                  reportError(err);
-                  throw err;
-                }
-              }}
-              onAuthComplete={async (flowId, code) => {
-                try {
-                  const sessionState = await authCompleteMut.mutateAsync({ flowId, code });
-                  setColabRuntime((prev) => ({ ...prev, sessionState }));
-                  invalidateComputeAndModels();
-                  pushToast(t("auth.success"));
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onCreateSshKey={async (keyName, overwrite) => {
-                try {
-                  const sshKeyView = await createSshKeyMut.mutateAsync({ keyName, overwrite });
-                  setColabRuntime((prev) => ({ ...prev, sshKeyView }));
-                  pushToast(t("compute.sshCreated"));
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onColabUp={async (input) => {
-                try {
-                  const job = await colabUpMut.mutateAsync(input);
-                  invalidateComputeAndModels();
-                  registerJob(job, `Started Colab runtime (${input.gpu ?? "GPU"})`);
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onColabStage={async (input) => {
-                try {
-                  const job = await colabStageMut.mutateAsync(input);
-                  invalidateComputeAndModels();
-                  registerJob(job, `Submitted Colab model stage (${input.stageProfile})`);
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onColabTunnel={async (input) => {
-                try {
-                  const tunnelView = await colabTunnelMut.mutateAsync(input);
-                  setColabRuntime((prev) => ({ ...prev, tunnelView }));
-                  invalidateComputeAndModels();
-                  pushToast(t("compute.tunnelOnline", { url: tunnelView.baseUrl }));
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onColabShare={async (sessionName, shareUrl) => {
-                try {
-                  const shareExecOutput = await colabShareMut.mutateAsync({ ...(sessionName ? { sessionName } : {}), shareUrl });
-                  setColabRuntime((prev) => ({ ...prev, shareExecOutput }));
-                  pushToast(t("compute.shareCreated"));
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onColabStop={async (sessionName) => {
-                try {
+              models={modelsQuery.data?.items ?? []}
+              sshKeyInfo={colabState.sshKeyInfo}
+              activeTunnel={colabState.activeTunnel}
+              busy={busy}
+              onOpenAuthDialog={() => setDialogs((prev) => ({ ...prev, authOpen: true }))}
+              onCreateSshKey={(keyName, overwrite) =>
+                guarded(async () => {
+                  const out = await sshKeyMut.mutateAsync({ keyName, overwrite });
+                  setColabState((prev) => ({ ...prev, sshKeyInfo: out }));
+                  notify(t("compute.sshCreated"));
+                })
+              }
+              onLaunchColab={(input) =>
+                guarded(async () => setMonitoredJob(await colabUpMut.mutateAsync(input)))
+              }
+              onStageColab={(input) =>
+                guarded(async () => setMonitoredJob(await colabStageMut.mutateAsync(input)))
+              }
+              onOpenTunnel={(input) =>
+                guarded(async () => {
+                  const out = await colabTunnelMut.mutateAsync(input);
+                  setColabState((prev) => ({ ...prev, activeTunnel: out }));
+                  notify(t("compute.tunnelOnline", { url: out.baseUrl }));
+                })
+              }
+              onShareColab={(sessionName, shareUrl) =>
+                guarded(async () => {
+                  await colabShareMut.mutateAsync({ sessionName, shareUrl });
+                  setColabState((prev) => ({
+                    ...prev,
+                    shareUrls: { ...prev.shareUrls, [sessionName]: shareUrl },
+                  }));
+                  notify(t("compute.shareCreated", { session: sessionName }));
+                })
+              }
+              onStopColab={(sessionName) =>
+                guarded(async () => {
                   await colabStopMut.mutateAsync(sessionName ? { sessionName } : {});
-                  invalidateComputeAndModels();
-                  pushToast(t("compute.downStopped", { sessions: sessionName ?? "colab" }));
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
+                  setColabState((prev) => ({ ...prev, activeTunnel: null }));
+                  notify(t("compute.downStopped", { sessions: sessionName || "all" }));
+                })
+              }
               onCopyText={handleCopyText}
             />
-          ) : null}
-          {section === "models" ? (
+          ) : (
             <ComputeModelsPanel
               models={modelsQuery.data?.items ?? []}
               stageProfiles={stageProfilesQuery.data?.profiles ?? []}
               visionSpecs={visionSpecsQuery.data?.specs ?? []}
-              groupFilter={groupFilter}
-              tierFilter={tierFilter}
-              installedOnly={installedOnly}
-              busy={anyBusy}
-              onGroupFilterChange={(next) => setModelFilters((prev) => ({ ...prev, groupFilter: next }))}
-              onTierFilterChange={(next) => setModelFilters((prev) => ({ ...prev, tierFilter: next }))}
-              onInstalledOnlyChange={(next) => setModelFilters((prev) => ({ ...prev, installedOnly: next }))}
-              onScanInventory={async () => {
-                try {
+              downloadingJobs={downloadingModels}
+              busy={busy}
+              onScanModels={() =>
+                guarded(async () => {
                   const out = await scanModelsMut.mutateAsync({});
-                  invalidateComputeAndModels();
-                  pushToast(`Disk scan complete: ${out.items.length} model entries`);
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onVerifyModel={async (id) => {
-                try {
+                  notify(`${out.items.filter((m) => m.spec.installed).length}/${out.items.length}`);
+                })
+              }
+              onVerifyModel={(id) =>
+                guarded(async () => {
                   const entry = await verifyModelMut.mutateAsync({ id });
-                  invalidateComputeAndModels();
-                  pushToast(entry.spec.verified ? `SHA-256 verified: ${id}` : `Verification failed: ${id}`, entry.spec.verified ? "default" : "error");
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onDownloadModel={async (payload) => {
-                try {
-                  const job = await downloadModelMut.mutateAsync(payload);
-                  invalidateComputeAndModels();
-                  registerJob(job, `Started resumable download: ${payload.id}`);
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onDeleteModel={async (id, removeFile) => {
-                try {
-                  await deleteModelMut.mutateAsync({ id, removeFile });
-                  invalidateComputeAndModels();
-                  pushToast(`Removed model entry: ${id}`);
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
+                  notify(`${entry.spec.saveAs}: OK`);
+                })
+              }
+              onDownloadModel={(id, force) =>
+                guarded(async () => {
+                  const job = await downloadModelMut.mutateAsync({ id, force });
+                  setMonitoredJob(job);
+                  if (job.status === "queued" || job.status === "running") {
+                    setDownloadingModels((prev) => ({ ...prev, [id]: job }));
+                  }
+                })
+              }
+              onDeleteModel={(id, removeFile) =>
+                guarded(() => deleteModelMut.mutateAsync({ id, removeFile }).then(() => undefined))
+              }
+              onStageColabProfile={(stageProfile, includeDriveLoras) =>
+                guarded(async () =>
+                  setMonitoredJob(
+                    await colabStageMut.mutateAsync({ stageProfile, includeDriveLoras }),
+                  ),
+                )
+              }
             />
-          ) : null}
+          )}
         </div>
       </div>
+
+      <GoogleAuthDialog
+        open={dialogs.authOpen}
+        colabAuthed={colabAuthed}
+        authFlow={colabState.authFlow}
+        busy={busy}
+        onOpenChange={(authOpen) => setDialogs((prev) => ({ ...prev, authOpen }))}
+        onStartAuth={handleStartAuth}
+        onResetAuthFlow={handleResetAuthFlow}
+        onCompleteAuth={async (flowId, code) => {
+          try {
+            const res = await authCompleteMut.mutateAsync({ flowId, code });
+            if (res.authenticated) {
+              setColabState((prev) => ({ ...prev, authFlow: null }));
+              notify(t("auth.success"));
+            }
+          } catch (err) {
+            reportError(err);
+          }
+        }}
+        onCopyText={handleCopyText}
+      />
+
+      <ComputeCreateColabDialog
+        open={dialogs.createColabOpen}
+        profiles={stageProfilesQuery.data?.profiles ?? []}
+        models={modelsQuery.data?.items ?? []}
+        busy={busy}
+        onOpenChange={(createColabOpen) => setDialogs((prev) => ({ ...prev, createColabOpen }))}
+        onLaunchColab={async (input) => {
+          try {
+            setMonitoredJob(await colabUpMut.mutateAsync(input));
+          } catch (err) {
+            reportError(err);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={dialogs.releaseSession !== null}
+        onOpenChange={(open) => {
+          if (!open) setDialogs((prev) => ({ ...prev, releaseSession: null }));
+        }}
+        title={t("compute.confirmDownTitle")}
+        description={t("compute.confirmDownDesc", {
+          session: dialogs.releaseSession ?? "",
+        })}
+        confirmLabel={t("compute.confirmDownBtn")}
+        variant="destructive"
+        busy={busy}
+        onConfirm={() => {
+          const target = dialogs.releaseSession;
+          setDialogs((prev) => ({ ...prev, releaseSession: null }));
+          if (!target) return;
+          void colabStopMut
+            .mutateAsync({ sessionName: target })
+            .then(() => notify(t("compute.downStopped", { sessions: target })))
+            .catch(reportError);
+        }}
+      />
     </div>
   );
 }

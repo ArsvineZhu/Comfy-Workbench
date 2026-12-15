@@ -37,7 +37,8 @@ func encodeSolidPNG(t *testing.T) []byte {
 }
 
 func TestDesktopBridgeDispatchBootFailureAndAssetHandlerFailClosed(t *testing.T) {
-	ctx, blockedFile := context.Background(), filepath.Join(t.TempDir(), "not-a-dir")
+	ctx := context.Background()
+	blockedFile := filepath.Join(t.TempDir(), "not-a-dir")
 	mustDoFmt(t, os.WriteFile(blockedFile, []byte("x"), 0o600), "write blocked path: %v")
 	failedBridge := host.NewDesktopBridge(ctx, host.DesktopConfig{DataDir: blockedFile})
 	defer failedBridge.Close()
@@ -53,7 +54,8 @@ func TestDesktopBridgeDispatchBootFailureAndAssetHandlerFailClosed(t *testing.T)
 			t.Fatalf("MarshalError roundtrip failed: %v %+v", uErr, marshaled)
 		}
 	}
-	failedHandler, rec503 := host.NewAssetHandler(fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}, failedBridge), httptest.NewRecorder()
+	failedHandler := host.NewAssetHandler(fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}, failedBridge)
+	rec503 := httptest.NewRecorder()
 	failedHandler.ServeHTTP(rec503, httptest.NewRequest(http.MethodGet, "/_wb/media/blob/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", nil))
 	failIf(t, rec503.Code != http.StatusServiceUnavailable || rec503.Header().Get("X-Content-Type-Options") != "nosniff", "expected 503 nosniff on failed bridge media read, got %d %v", rec503.Code, rec503.Header())
 	dataDir := filepath.Join(t.TempDir(), "data")
@@ -92,7 +94,8 @@ func TestDesktopBridgeDispatchBootFailureAndAssetHandlerFailClosed(t *testing.T)
 	if err := json.Unmarshal(upRaw, &detail); err != nil || detail.Summary.SHA256 == "" {
 		t.Fatalf("unmarshal uploaded asset: %v %+v", err, detail)
 	}
-	sha, maskDir := detail.Summary.SHA256, filepath.Join(dataDir, "assets", "masks")
+	sha := detail.Summary.SHA256
+	maskDir := filepath.Join(dataDir, "assets", "masks")
 	if err := os.MkdirAll(maskDir, 0o755); err != nil || os.WriteFile(filepath.Join(maskDir, sha+".png"), pngBytes, 0o600) != nil {
 		t.Fatalf("seed mask png failed")
 	}
@@ -108,9 +111,16 @@ func TestDesktopBridgeDispatchBootFailureAndAssetHandlerFailClosed(t *testing.T)
 		method, path,
 		wantCache string
 		wantStatus int
-	}{{http.MethodGet, "/_wb/media/blob/" + sha, "private, max-age=31536000, immutable", http.StatusOK},
-		{http.MethodGet, "/_wb/media/original/" + sha, "private, max-age=31536000, immutable", http.StatusOK}, {http.MethodGet, "/_wb/media/thumb/" + sha, "private, max-age=31536000, immutable", http.StatusOK}, {http.MethodGet, "/_wb/media/mask/" + sha, "private, no-cache", http.StatusOK}, {http.MethodHead, "/_wb/media/blob/" + sha, "private, max-age=31536000, immutable", http.StatusOK}, {http.MethodPost, "/_wb/media/blob/" + sha, "no-store", http.StatusMethodNotAllowed},
-		{http.MethodGet, "/_wb/media/unknown/" + sha, "no-store", http.StatusNotFound}, {http.MethodGet, "/_wb/media/blob/..%2Fsecret", "no-store", http.StatusNotFound}, {http.MethodGet, "/_wb/media/blob/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "no-store", http.StatusNotFound},
+	}{
+		{http.MethodGet, "/_wb/media/blob/" + sha, "private, max-age=31536000, immutable", http.StatusOK},
+		{http.MethodGet, "/_wb/media/original/" + sha, "private, max-age=31536000, immutable", http.StatusOK},
+		{http.MethodGet, "/_wb/media/thumb/" + sha, "private, max-age=31536000, immutable", http.StatusOK},
+		{http.MethodGet, "/_wb/media/mask/" + sha, "private, no-cache", http.StatusOK},
+		{http.MethodHead, "/_wb/media/blob/" + sha, "private, max-age=31536000, immutable", http.StatusOK},
+		{http.MethodPost, "/_wb/media/blob/" + sha, "no-store", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/_wb/media/unknown/" + sha, "no-store", http.StatusNotFound},
+		{http.MethodGet, "/_wb/media/blob/..%2Fsecret", "no-store", http.StatusNotFound},
+		{http.MethodGet, "/_wb/media/blob/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "no-store", http.StatusNotFound},
 	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
@@ -141,12 +151,14 @@ func mustOKf(t testing.TB, err error, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {

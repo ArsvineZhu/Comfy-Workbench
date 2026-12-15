@@ -36,7 +36,9 @@ func (c *PipeClient) send(f contract.PipeFrame) error {
 	defer c.writeMu.Unlock()
 	return host.WriteFrame(c.conn, f)
 }
+
 func (c *PipeClient) nextID(prefix string) string { return fmt.Sprintf("%s_%d", prefix, c.seq.Add(1)) }
+
 func resolveStoredToken(dataDir, explicitToken string, ephemeral bool) string {
 	if t := cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("WORKBENCH_TOKEN"))); t != "" {
 		return t
@@ -44,6 +46,7 @@ func resolveStoredToken(dataDir, explicitToken string, ephemeral bool) string {
 	val, _ := external.NewKeyring(dataDir, ephemeral).Get(keyringTokenKey)
 	return strings.TrimSpace(val)
 }
+
 func siblingAppBinary() string {
 	if override := strings.TrimSpace(os.Getenv("WORKBENCH_APP_BINARY")); override != "" {
 		if st, err := os.Stat(override); err == nil && !st.IsDir() {
@@ -66,14 +69,17 @@ func siblingAppBinary() string {
 	}
 	return ""
 }
+
 func Connect(ctx context.Context, dataDir, token string, ephemeral bool, launchTimeout time.Duration) (*PipeClient, error) {
 	return connectWithToken(ctx, dataDir, resolveStoredToken(dataDir, token, ephemeral), launchTimeout)
 }
+
 func dialTimeout(ctx context.Context, dataDir string, d time.Duration) (net.Conn, error) {
 	dctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	return external.DialPipe(dctx, dataDir)
 }
+
 func connectWithToken(ctx context.Context, dataDir, resolvedToken string, launchTimeout time.Duration) (*PipeClient, error) {
 	if launchTimeout <= 0 {
 		launchTimeout = 10 * time.Second
@@ -120,12 +126,14 @@ func connectWithToken(ctx context.Context, dataDir, resolvedToken string, launch
 	}
 	return &PipeClient{conn: conn, caller: cv}, nil
 }
+
 func (c *PipeClient) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
 	return c.conn.Close()
 }
+
 func (c *PipeClient) startOp(ctx context.Context, frame contract.PipeFrame, closeOnCancel bool, errMsg string) (func() bool, error) {
 	if err := c.send(frame); err != nil {
 		return nil, diag.Wrap(err, contract.ErrWorkerUnavailable, errMsg, nil)
@@ -137,6 +145,7 @@ func (c *PipeClient) startOp(ctx context.Context, frame contract.PipeFrame, clos
 		}
 	}), nil
 }
+
 func (c *PipeClient) Call(ctx context.Context, op string, input any) (json.RawMessage, error) {
 	rawIn := json.RawMessage(`{}`)
 	if input != nil {
@@ -175,6 +184,7 @@ func (c *PipeClient) Call(ctx context.Context, op string, input any) (json.RawMe
 		}
 	}
 }
+
 func (c *PipeClient) Subscribe(ctx context.Context, fromSeq uint64, onEvent func(contract.TaggedEvent) error) error {
 	id := c.nextID("sub")
 	stopCancel, err := c.startOp(ctx, contract.PipeFrame{Type: contract.FrameSubscribe, ID: id, FromSeq: fromSeq}, true, "failed to subscribe on pipe")
@@ -213,6 +223,7 @@ func (c *PipeClient) Subscribe(ctx context.Context, fromSeq uint64, onEvent func
 		}
 	}
 }
+
 func (c *PipeClient) ReadMedia(ctx context.Context, variant contract.MediaVariant, sha256 string, dst io.Writer) (string, error) {
 	id := c.nextID("media")
 	stopCancel, err := c.startOp(ctx, contract.PipeFrame{Type: contract.FrameReadMedia, ID: id, Variant: variant, SHA256: sha256}, false, "failed to request media")

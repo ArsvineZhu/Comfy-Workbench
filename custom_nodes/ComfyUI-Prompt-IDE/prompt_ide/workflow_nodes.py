@@ -20,12 +20,10 @@ class PromptIDE:
             }
         }
 
-    RETURN_TYPES, RETURN_NAMES, FUNCTION, CATEGORY = (
-        ("STRING", "STRING"),
-        ("positive", "negative"),
-        "emit",
-        "Prompt IDE",
-    )
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("positive", "negative")
+    FUNCTION = "emit"
+    CATEGORY = "Prompt IDE"
 
     def emit(self, positive: str, negative: str) -> tuple[str, str]:
         return positive, negative
@@ -55,7 +53,8 @@ class PromptIDEWorkflowModes:
 
     RETURN_TYPES = ("BOOLEAN",) * 9 + ("FLOAT",)
     RETURN_NAMES = tuple(slot.name for slot in fields(ModeValues))
-    FUNCTION, CATEGORY = "emit", "Prompt IDE"
+    FUNCTION = "emit"
+    CATEGORY = "Prompt IDE"
 
     @classmethod
     def VALIDATE_INPUTS(cls) -> str:
@@ -71,7 +70,9 @@ class PromptIDEImagePlacement:
         bound: InputSpec = ("INT", {"default": 0, "min": -0xFFFFFFFF, "max": 0xFFFFFFFF})
         return {"required": {"background": ("IMAGE",), "image": ("IMAGE",), "x": bound, "y": bound}}
 
-    RETURN_TYPES, FUNCTION, CATEGORY = ("IMAGE",), "place", "Prompt IDE"
+    RETURN_TYPES = ("IMAGE",)
+    FUNCTION = "place"
+    CATEGORY = "Prompt IDE"
 
     def place(self, background: torch.Tensor, image: torch.Tensor, x: int, y: int) -> tuple[torch.Tensor]:
         if background.ndim != 4 or image.ndim != 4:
@@ -82,14 +83,18 @@ class PromptIDEImagePlacement:
             raise ValueError(f"背景有 {ch} 个通道，骨骼图有 {src_ch} 个通道")
         if not batch or not src_b:
             raise ValueError("背景和骨骼图批次都必须至少包含一张图片")
-        dx0, dy0, dx1, dy1 = max(x, 0), max(y, 0), min(x + src_w, dst_w), min(y + src_h, dst_h)
+        dx0 = max(x, 0)
+        dy0 = max(y, 0)
+        dx1 = min(x + src_w, dst_w)
+        dy1 = min(y + src_h, dst_h)
         res = background.clone()
         if dx1 > dx0 and dy1 > dy0:
             if not callable(rep_fn := getattr(importlib.import_module("comfy.utils"), "repeat_to_batch_size", None)):
                 raise RuntimeError("comfy.utils.repeat_to_batch_size is unavailable")
             if not isinstance(rep := rep_fn(image, batch), torch.Tensor):
                 raise TypeError("repeat_to_batch_size must return a Tensor")
-            sx0, sy0 = dx0 - x, dy0 - y
+            sx0 = dx0 - x
+            sy0 = dy0 - y
             res[:, dy0:dy1, dx0:dx1, :] = rep.to(device=background.device, dtype=background.dtype)[
                 :, sy0 : sy0 + dy1 - dy0, sx0 : sx0 + dx1 - dx0, :
             ]
@@ -109,11 +114,15 @@ class PromptIDEImageDesaturate:
             }
         }
 
-    RETURN_TYPES, RETURN_NAMES, FUNCTION, CATEGORY = ("IMAGE",), ("IMAGE",), "desaturate", "Prompt IDE"
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("IMAGE",)
+    FUNCTION = "desaturate"
+    CATEGORY = "Prompt IDE"
 
     def desaturate(self, image: torch.Tensor, saturation: float) -> tuple[torch.Tensor]:
         validate_image_batch(image)
-        rgb, factor = image[..., :3], float(saturation)
+        rgb = image[..., :3]
+        factor = float(saturation)
         if factor == 1.0:
             return (attach_alpha(rgb.clamp(0.0, 1.0), image),)
         lin = srgb_to_linear(rgb)

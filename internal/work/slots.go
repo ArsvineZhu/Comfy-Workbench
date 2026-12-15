@@ -8,6 +8,7 @@ import (
 type SlotLimits struct {
 	LocalGPU, RemoteSession, LocalCPU, Network int
 }
+
 type slotTracker struct {
 	mu            sync.Mutex
 	limits, inUse map[contract.ResourceDomain]int
@@ -18,12 +19,14 @@ func newSlotTracker(lim SlotLimits) *slotTracker {
 	st.setLimits(lim)
 	return st
 }
+
 func normLim(v, def int) int {
 	if v <= 0 {
 		return def
 	}
 	return v
 }
+
 func (s *slotTracker) setLimits(lim SlotLimits) {
 	s.mu.Lock()
 	s.limits[contract.DomainLocalGPU] = normLim(lim.LocalGPU, 1)
@@ -32,6 +35,7 @@ func (s *slotTracker) setLimits(lim SlotLimits) {
 	s.limits[contract.DomainNetwork] = normLim(lim.Network, 4)
 	s.mu.Unlock()
 }
+
 func (s *slotTracker) tryAcquire(domain contract.ResourceDomain) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -41,6 +45,7 @@ func (s *slotTracker) tryAcquire(domain contract.ResourceDomain) bool {
 	s.inUse[domain]++
 	return true
 }
+
 func (s *slotTracker) release(domain contract.ResourceDomain) {
 	s.mu.Lock()
 	if s.inUse[domain] > 0 {
@@ -48,6 +53,7 @@ func (s *slotTracker) release(domain contract.ResourceDomain) {
 	}
 	s.mu.Unlock()
 }
+
 func (s *slotTracker) totalActive() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -57,6 +63,7 @@ func (s *slotTracker) totalActive() int {
 	}
 	return total
 }
+
 func (e *Engine) SetLimits(lim SlotLimits) {
 	e.slots.setLimits(lim)
 	e.signalDispatch()

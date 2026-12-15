@@ -1,6 +1,11 @@
 package work_test
 
 import (
+	"comfy-workbench/internal/config"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/store"
+	"comfy-workbench/internal/work"
 	"context"
 	"errors"
 	"fmt"
@@ -10,12 +15,6 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
-
-	"comfy-workbench/internal/config"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/store"
-	"comfy-workbench/internal/work"
 )
 
 func TestMain(m *testing.M) {
@@ -108,7 +107,8 @@ func TestChangeCommitRollbackAndBusReplayLag(t *testing.T) {
 		dbPath := filepath.Join(dir, "jobs.db")
 		db, wp, err := store.Open(dbPath, schema, store.Limits{ReadPoolSize: 2})
 		mustOK(t, err, err)
-		nowStr, eng := time.Now().UTC().Format(time.RFC3339Nano), work.New(db, wp, stream, cfg)
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		eng := work.New(db, wp, stream, cfg)
 		_ = eng.Change(context.Background(), func(c *work.Change) error {
 			_, err := c.Tx().ExecContext(context.Background(), `
 			INSERT INTO jobs (id, kind, domain, label, status, caller_id, trace_id, payload_json, created_at, updated_at)
@@ -163,7 +163,8 @@ func TestChangeCommitRollbackAndBusReplayLag(t *testing.T) {
 		if _, err := eng.Approve(ctx, protID); err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
-		answered, deadline := false, time.After(5*time.Second)
+		answered := false
+		deadline := time.After(5 * time.Second)
 		for {
 			v1, _ := eng.View(ctx, normalID)
 			v2, _ := eng.View(ctx, protID)
@@ -258,24 +259,28 @@ func mustOK(t testing.TB, err error, args ...any) {
 		t.Fatal(append([]any{err}, args...)...)
 	}
 }
+
 func mustOKf(t testing.TB, err error, format string, args ...any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {
 		t.Fatalf(format, args...)
 	}
 }
+
 func failIfMsg(t testing.TB, cond bool, args ...any) {
 	t.Helper()
 	if cond {

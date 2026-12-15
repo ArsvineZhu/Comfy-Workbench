@@ -86,7 +86,8 @@ func runArchgate(t *testing.T, rootDir string) (int, string) {
 
 func writeFixtureWorkspace(t *testing.T, extraFiles map[string]string) string {
 	t.Helper()
-	root, base := t.TempDir(), map[string]string{
+	root := t.TempDir()
+	base := map[string]string{
 		"go.mod": "module example.com/cwfixture\n\ngo 1.26.0\n",
 		"tools/archgate/allow.toml": `
 magic_constant_files = ["internal/adapter/comfy/protocol.go"]
@@ -452,12 +453,14 @@ func mustOKf(t testing.TB, err error, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDoArg(t testing.TB, err error, format string, arg any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, arg, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {

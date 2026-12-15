@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
-import type { PromptCollection, ProposalDiff, ProposalView, StoredCollection } from "@comfy-workbench/protocol";
+import type {
+  PromptCollection,
+  ProposalDiff,
+  ProposalView,
+  StoredCollection,
+} from "@comfy-workbench/protocol";
 import { callOp, subscribeEvents } from "../../../infra/ipc";
 import { Badge, Button } from "../../../ui";
 import { formatWorkbenchErrorMessage, useStudioText } from "../model/studioText";
@@ -11,13 +16,14 @@ export interface ProposalDiffBannerProps {
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }
 
-async function fetchOpenCollectionProposals(collectionId: string): Promise<readonly ProposalView[]> {
+async function fetchOpenCollectionProposals(
+  collectionId: string,
+): Promise<readonly ProposalView[]> {
   const list = await callOp("proposal.list", { status: "open", limit: 50 });
+  if (!Array.isArray(list)) return [];
   return list.filter(
     (p) =>
-      p.status === "open" &&
-      p.resource.kind === "collection" &&
-      p.resource.id === collectionId,
+      p.status === "open" && p.resource.kind === "collection" && p.resource.id === collectionId,
   );
 }
 
@@ -26,7 +32,7 @@ export function ProposalDiffBanner({
   onApplyServerCollection,
   onNotify,
 }: ProposalDiffBannerProps): React.JSX.Element | null {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const [proposals, setProposals] = useState<readonly ProposalView[]>([]);
   const [diffsById, setDiffsById] = useState<Readonly<Record<string, ProposalDiff>>>({});
   const [expandedIds, setExpandedIds] = useState<Readonly<Record<string, boolean>>>({});
@@ -56,7 +62,9 @@ export function ProposalDiffBanner({
     return subscribeEvents((ev) => {
       if (ev.event.kind === "proposalUpdated") {
         const p = ev.event.proposal;
-        if (p.resource.kind === "collection" && p.resource.id === collection.id) void loadOpenProposals();
+        if (p.resource.kind === "collection" && p.resource.id === collection.id) {
+          void loadOpenProposals();
+        }
       }
     });
   }, [collection.id, loadOpenProposals]);
@@ -67,38 +75,45 @@ export function ProposalDiffBanner({
     if (nextOpen && !diffsById[proposalId]) {
       try {
         const diff = await callOp("proposal.diff", { id: proposalId });
-        setDiffsById((prev) => ({ ...prev, [proposalId]: diff }));
+        if (diff && Array.isArray(diff.entries)) {
+          setDiffsById((prev) => ({ ...prev, [proposalId]: diff }));
+        }
       } catch (err) {
         onNotify(formatWorkbenchErrorMessage(err), "error");
       }
     }
   };
+
   const handleMerge = async (proposal: ProposalView) => {
     setBusyId(proposal.id);
     try {
       await callOp("proposal.merge", { id: proposal.id });
       const refreshed = await callOp("collections.get", { id: collection.id });
-      onApplyServerCollection(refreshed);
+      if (refreshed?.collection) {
+        onApplyServerCollection(refreshed);
+      }
       await loadOpenProposals();
-      onNotify(tr("agent.proposalApplied", "Proposal applied (Cmd/Ctrl+Z to undo)"));
+      onNotify(t("agent.proposalApplied"));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
     } finally {
       setBusyId(null);
     }
   };
+
   const handleClose = async (proposal: ProposalView) => {
     setBusyId(proposal.id);
     try {
       await callOp("proposal.close", { id: proposal.id });
       await loadOpenProposals();
-      onNotify(tr("agent.proposalDiscarded", "Proposal discarded"));
+      onNotify(t("agent.proposalDiscarded"));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
     } finally {
       setBusyId(null);
     }
   };
+
   if (proposals.length === 0) return null;
 
   return (
@@ -112,7 +127,7 @@ export function ProposalDiffBanner({
           <div
             key={proposal.id}
             role="region"
-            aria-label={tr("agent.proposalBannerTitle", "Agent Proposal")}
+            aria-label={t("agent.proposalBannerTitle")}
             className="studio-proposal-card"
           >
             <div className="studio-proposal-card__head">
@@ -120,8 +135,7 @@ export function ProposalDiffBanner({
                 <Badge variant="blue" className="studio-proposal-card__badge">
                   <Sparkles className="h-3 w-3" />
                   <span>
-                    {tr("agent.proposalBannerTitle", "Agent Proposal")} #
-                    {proposal.number}
+                    {t("agent.proposalBannerTitle")} #{proposal.number}
                   </span>
                 </Badge>
                 {proposal.tokenName ? (
@@ -132,21 +146,37 @@ export function ProposalDiffBanner({
                 </span>
               </div>
               <div className="studio-proposal-card__actions">
-                <Button size="sm" variant="ghost" onClick={() => void handleToggleDiff(proposal.id)}>
-                  {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void handleToggleDiff(proposal.id)}
+                >
+                  {expanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
                   <span>
-                    {expanded
-                      ? tr("agent.proposalHideDiff", "Hide diff")
-                      : tr("agent.proposalViewDiff", "Show diff")}
+                    {expanded ? t("agent.proposalHideDiff") : t("agent.proposalViewDiff")}
                   </span>
                 </Button>
-                <Button size="sm" variant="primary" disabled={isBusy} onClick={() => void handleMerge(proposal)}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={isBusy}
+                  onClick={() => void handleMerge(proposal)}
+                >
                   <Check className="h-3.5 w-3.5" />
-                  <span>{tr("agent.proposalApply", "Apply")}</span>
+                  <span>{t("agent.proposalApply")}</span>
                 </Button>
-                <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => void handleClose(proposal)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={isBusy}
+                  onClick={() => void handleClose(proposal)}
+                >
                   <X className="h-3.5 w-3.5" />
-                  <span>{tr("agent.proposalDiscard", "Discard")}</span>
+                  <span>{t("agent.proposalDiscard")}</span>
                 </Button>
               </div>
             </div>
@@ -156,8 +186,10 @@ export function ProposalDiffBanner({
                   <div className="studio-proposal-card__conflict">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      Revision changed since base {diff.baseRevision.slice(0, 10)} (current{" "}
-                      {diff.currentRevision.slice(0, 10)}).
+                      {t("studio.proposalRevisionChanged", {
+                        base: diff.baseRevision.slice(0, 10),
+                        current: diff.currentRevision.slice(0, 10),
+                      })}
                     </span>
                   </div>
                 ) : null}
@@ -169,7 +201,9 @@ export function ProposalDiffBanner({
                         {entry.before ? (
                           <div className="studio-proposal-diff-row__before">− {entry.before}</div>
                         ) : null}
-                        {entry.after ? <div className="studio-proposal-diff-row__after">+ {entry.after}</div> : null}
+                        {entry.after ? (
+                          <div className="studio-proposal-diff-row__after">+ {entry.after}</div>
+                        ) : null}
                       </div>
                     ))}
                   </div>

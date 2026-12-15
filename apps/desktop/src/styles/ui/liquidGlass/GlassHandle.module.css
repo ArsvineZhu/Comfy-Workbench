@@ -1,0 +1,69 @@
+.handle {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.solid {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  background: #ffffff;
+  box-shadow:
+    0 0.5px 2px rgb(0 0 0 / 20%),
+    inset 0 0 0 0.5px rgb(255 255 255 / 65%);
+  transform: scale(var(--handle-scale, 1));
+  transition:
+    opacity 80ms ease-out,
+    transform var(--motion-duration, 200ms) ease-out;
+}
+
+.handle.handle,
+.solid.solid {
+  corner-shape: round;
+}
+
+.lens.lens.lens {
+  /* The full sampling footprint stays ready; scaling a small sampled box stretches its backdrop. */
+  inset: calc((1 - var(--handle-expansion, 1.45)) * 50%);
+  width: calc(var(--handle-expansion, 1.45) * 100%);
+  height: calc(var(--handle-expansion, 1.45) * 100%);
+  --lg-tint: transparent;
+  --lg-shadow: 0 2px 5px rgb(0 0 0 / 16%), 0 0 0 0.5px rgb(0 0 0 / 24%);
+  --lg-inner-shadow: none;
+  background: transparent;
+  box-shadow: var(--lg-shadow);
+  visibility: hidden;
+  transform: scale(calc(var(--handle-scale, 1) / var(--handle-expansion, 1.45)));
+  transition:
+    visibility 0s linear 160ms,
+    transform var(--motion-duration, 200ms) ease-out,
+    box-shadow 200ms ease !important;
+}
+
+.handle[data-glass-active] .solid {
+  opacity: 0;
+}
+
+.handle[data-glass-active] .lens {
+  visibility: visible;
+  transition-delay: 0s !important;
+}
+
+.lens:global(.lg--pressed) > :global(.lg__glow) {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .solid,
+  .lens.lens.lens {
+    transition: none !important;
+  }
+}
+
+.lens > :global(.lg__specular) {
+  mix-blend-mode: normal;
+}

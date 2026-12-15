@@ -1,11 +1,10 @@
 package compute
 
 import (
-	"context"
-
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/catalog"
 	"comfy-workbench/internal/contract"
+	"context"
 )
 
 type emptyInput struct{}

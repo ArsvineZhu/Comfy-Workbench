@@ -1,6 +1,10 @@
 package config_test
 
 import (
+	"comfy-workbench/internal/config"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/store"
 	"context"
 	"os"
 	"path/filepath"
@@ -9,11 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/config"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/store"
 )
 
 type recordingDiskCommitter struct {
@@ -52,10 +51,11 @@ func TestGeneratedRegistryDefaultsAndTypedSnapshots(t *testing.T) {
 	failIf(t, len(descs) != 142, "len(RegistryDescriptors()) = %d, want 142", len(descs))
 	h, err := config.Load(t.TempDir())
 	mustOKf(t, err, "Load empty dir: %v", err)
-	prefs, tuning := h.Prefs(), h.Tuning()
+	prefs := h.Prefs()
+	tuning := h.Tuning()
 	failIf(t, prefs.Appearance.Locale != "zh-CN" || prefs.Appearance.Theme != "dark" || !prefs.Appearance.ShowTagTranslations, "unexpected appearance defaults: %+v", prefs.Appearance)
 	failIf(t, prefs.Generation.RunWaitTimeout != 10*time.Minute || prefs.Generation.BatchProtectedThreshold != 16, "unexpected generation defaults: %+v", prefs.Generation)
-	failIf(t, prefs.Studio.Preview.PaletteInterval != 160*time.Millisecond || prefs.Studio.ReferenceGallery.Limit != 24, "unexpected studio defaults: %+v", prefs.Studio)
+	failIf(t, tuning.Studio.Preview.PaletteInterval != 160*time.Millisecond || prefs.Studio.ReferenceGallery.Limit != 24, "unexpected studio defaults: prefs=%+v tuning=%+v", prefs.Studio, tuning.Studio)
 	failIf(t, prefs.Intelligence.Enabled || prefs.Intelligence.Model != "gpt-4o-mini" || prefs.Intelligence.Temperature != 0.2, "unexpected intelligence defaults: %+v", prefs.Intelligence)
 	failIf(t, prefs.Compute.Local.Host != "127.0.0.1" || prefs.Compute.Local.Port != 8188, "unexpected compute.local defaults: %+v", prefs.Compute.Local)
 	failIf(t, prefs.Compute.Stager.FreeReserveBytes != int64(8589934592), "FreeReserveBytes = %d, want 8589934592", prefs.Compute.Stager.FreeReserveBytes)
@@ -76,7 +76,8 @@ func TestLoadValidationErrorsIncludeFileAndKeyPath(t *testing.T) {
 		fileName string
 		content  string
 		wantKey  string
-	}{{name: "unknown leaf key in preferences.toml", fileName: "preferences.toml", content: "[appearance]\nnonExistentFlag = true\n", wantKey: "appearance.nonExistentFlag"},
+	}{
+		{name: "unknown leaf key in preferences.toml", fileName: "preferences.toml", content: "[appearance]\nnonExistentFlag = true\n", wantKey: "appearance.nonExistentFlag"},
 		{name: "unknown section in preferences.toml", fileName: "preferences.toml", content: "[mysterySection]\nfoo = 1\n", wantKey: "mysterySection"},
 		{name: "tuning key placed inside preferences.toml", fileName: "preferences.toml", content: "[diag.stream]\nmaxBytes = 20971520\n", wantKey: "diag.stream"},
 		{name: "preferences key placed inside tuning.json", fileName: "tuning.json", content: `{"appearance": {"theme": "light"}}`, wantKey: "appearance"},
@@ -84,6 +85,8 @@ func TestLoadValidationErrorsIncludeFileAndKeyPath(t *testing.T) {
 		{name: "wrong type float for int in preferences.toml", fileName: "preferences.toml", content: "[appearance]\nmonoFontSize = 14.5\n", wantKey: "appearance.monoFontSize"},
 		{name: "wrong type string for int in tuning.json", fileName: "tuning.json", content: `{"store": {"readPoolSize": "four"}}`, wantKey: "store.readPoolSize"},
 		{name: "invalid enum choice", fileName: "preferences.toml", content: "[appearance]\ntheme = \"cyberpunk\"\n", wantKey: "appearance.theme"},
+		{name: "invalid stage profile enum", fileName: "preferences.toml", content: "[compute]\ndefaultStageProfile = \"unknown_profile\"\n", wantKey: "compute.defaultStageProfile"},
+		{name: "invalid list choice in stage tiers", fileName: "preferences.toml", content: "[compute]\ndefaultStageTiers = [\"required\", \"bogusTier\"]\n", wantKey: "compute.defaultStageTiers"},
 		{
 			name:     "regex pattern mismatch",
 			fileName: "preferences.toml",
@@ -182,7 +185,8 @@ func TestLockFreeConcurrentSnapshotsUnderRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 100 {
-				p, tn := h.Prefs(), h.Tuning()
+				p := h.Prefs()
+				tn := h.Tuning()
 				errIf(t, p.Appearance.MonoFontSize < 8 || tn.Diag.Stream.KeepFiles < 0, "corrupted snapshot read")
 			}
 		}()
@@ -209,18 +213,21 @@ func mustOKf(t testing.TB, err error, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDoArg(t testing.TB, err error, format string, arg any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, arg, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {
 		t.Fatalf(format, args...)
 	}
 }
+
 func errIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {

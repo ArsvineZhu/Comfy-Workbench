@@ -25,6 +25,7 @@ import (
 const TokenPrefix = "cw_ag_"
 
 type ProposalExecutor func(ctx context.Context, op string, rawInput json.RawMessage) error
+
 type Service struct {
 	db                  *store.DB
 	work                *work.Engine
@@ -46,12 +47,15 @@ func New(db *store.DB, workEngine *work.Engine, stream *diag.Stream, cfg *config
 	}
 	return s
 }
+
 func (s *Service) BindProposalExecutor(fn ProposalExecutor) {
 	s.snapMu.Lock()
 	s.mergeExec = fn
 	s.snapMu.Unlock()
 }
+
 func (s *Service) Close() { s.watchCancel() }
+
 func (s *Service) handleEvent(ev contract.TaggedEvent) {
 	if del, ok := ev.Event.(contract.EventResourceDeleted); ok && s.work != nil {
 		_ = s.work.Change(context.Background(), func(c *work.Change) error {
@@ -66,10 +70,14 @@ type Caller struct {
 	token           *contract.TokenView
 }
 
-func OwnerCaller() Caller                   { return Caller{kind: "owner"} }
-func AnonymousCaller() Caller               { return Caller{kind: "anonymous"} }
-func (c Caller) Kind() string               { return cmp.Or(c.kind, "anonymous") }
+func OwnerCaller() Caller { return Caller{kind: "owner"} }
+
+func AnonymousCaller() Caller { return Caller{kind: "anonymous"} }
+
+func (c Caller) Kind() string { return cmp.Or(c.kind, "anonymous") }
+
 func (c Caller) Token() *contract.TokenView { return c.token }
+
 func (c Caller) View() contract.CallerView {
 	switch c.kind {
 	case "owner":
@@ -86,10 +94,12 @@ func (c Caller) View() contract.CallerView {
 	}
 	return contract.CallerView{Kind: "anonymous"}
 }
+
 func hashToken(plaintext string) string {
 	sum := sha256.Sum256([]byte(plaintext))
 	return hex.EncodeToString(sum[:])
 }
+
 func generatePlaintextToken() (string, string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -98,21 +108,26 @@ func generatePlaintextToken() (string, string, error) {
 	pt := TokenPrefix + base64.RawURLEncoding.EncodeToString(b[:])
 	return pt, hashToken(pt), nil
 }
+
 func newID(prefix string) string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
+
 func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
 func parseTS(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, s)
 	return t
 }
+
 func normalizeGrant(g contract.GrantSpec) contract.GrantSpec {
 	out := g
 	out.Permissions = make(map[contract.PermissionArea]contract.PermissionLevel, len(contract.AllPermissionAreas))
 	if out.OwnerLevel {
-		out.Scope, out.Images = contract.ScopeAll, contract.ImgAllImages
+		out.Scope = contract.ScopeAll
+		out.Images = contract.ImgAllImages
 		for _, a := range contract.AllPermissionAreas {
 			out.Permissions[a] = contract.PermWrite
 		}
@@ -127,8 +142,10 @@ func normalizeGrant(g contract.GrantSpec) contract.GrantSpec {
 	}
 	return out
 }
+
 func (s *Service) resolveExpiry(requested *time.Duration) (time.Time, error) {
-	defExp, maxExp := 30*24*time.Hour, 365*24*time.Hour
+	defExp := 30 * 24 * time.Hour
+	maxExp := 365 * 24 * time.Hour
 	if s.cfg != nil {
 		prefs := s.cfg.Prefs()
 		if prefs.Auth.Token.DefaultExpiry > 0 {
@@ -153,6 +170,7 @@ type CreateTokenReq struct {
 	Grant      contract.GrantSpec
 	ExpiresIn  *time.Duration
 }
+
 type EditTokenReq struct {
 	ID         string
 	Name, Note *string
@@ -169,6 +187,7 @@ func boolToInt(v bool) int {
 	}
 	return 0
 }
+
 func (s *Service) CreateToken(ctx context.Context, req CreateTokenReq) (contract.MintedTokenView, error) {
 	name := cmp.Or(strings.TrimSpace(req.Name), "agent-token")
 	expAt, err := s.resolveExpiry(req.ExpiresIn)
@@ -184,7 +203,9 @@ func (s *Service) CreateToken(ctx context.Context, req CreateTokenReq) (contract
 	if err != nil {
 		return contract.MintedTokenView{}, err
 	}
-	id, now, dedupRes := newID("tok"), time.Now().UTC(), dedupResources(grant.Resources)
+	id := newID("tok")
+	now := time.Now().UTC()
+	dedupRes := dedupResources(grant.Resources)
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		if _, err := c.Tx().ExecContext(ctx, `INSERT INTO agent_tokens (id, name, note, token_hash, owner_level, scope, permissions_json, images, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, name, req.Note, hash, boolToInt(grant.OwnerLevel), string(grant.Scope), string(permBytes), string(grant.Images), formatTS(now), formatTS(expAt)); err != nil {
@@ -204,8 +225,10 @@ func (s *Service) CreateToken(ctx context.Context, req CreateTokenReq) (contract
 		Plaintext: pt,
 	}, nil
 }
+
 func dedupResources(in []contract.ResourceRef) []contract.ResourceRef {
-	seen, out := map[contract.ResourceRef]bool{}, make([]contract.ResourceRef, 0, len(in))
+	seen := map[contract.ResourceRef]bool{}
+	out := make([]contract.ResourceRef, 0, len(in))
 	for _, r := range in {
 		if r.Kind != "" && r.ID != "" && !seen[r] {
 			seen[r], out = true, append(out, r)
@@ -226,7 +249,9 @@ func scanTokenRow(scanner interface{ Scan(dest ...any) error }) (contract.TokenV
 	if err := scanner.Scan(&tv.ID, &tv.Name, &tv.Note, &tokenHash, &ownerInt, &scopeStr, &permJSON, &imgStr, &createdStr, &expiresStr, &lastUsedStr, &revStr); err != nil {
 		return contract.TokenView{}, "", err
 	}
-	tv.OwnerLevel, tv.Scope, tv.Images = ownerInt != 0, contract.ResourceScope(scopeStr), contract.ImageLevel(imgStr)
+	tv.OwnerLevel = ownerInt != 0
+	tv.Scope = contract.ResourceScope(scopeStr)
+	tv.Images = contract.ImageLevel(imgStr)
 	tv.Permissions = map[contract.PermissionArea]contract.PermissionLevel{}
 	_ = json.Unmarshal([]byte(permJSON), &tv.Permissions)
 	for _, a := range contract.AllPermissionAreas {
@@ -234,7 +259,9 @@ func scanTokenRow(scanner interface{ Scan(dest ...any) error }) (contract.TokenV
 			tv.Permissions[a] = contract.PermNone
 		}
 	}
-	tv.CreatedAt, tv.ExpiresAt, tv.Resources = parseTS(createdStr), parseTS(expiresStr), []contract.ResourceRef{}
+	tv.CreatedAt = parseTS(createdStr)
+	tv.ExpiresAt = parseTS(expiresStr)
+	tv.Resources = []contract.ResourceRef{}
 	if lastUsedStr.Valid && lastUsedStr.String != "" {
 		ts := parseTS(lastUsedStr.String)
 		tv.LastUsedAt = &ts
@@ -245,6 +272,7 @@ func scanTokenRow(scanner interface{ Scan(dest ...any) error }) (contract.TokenV
 	}
 	return tv, tokenHash, nil
 }
+
 func loadTokenResources(ctx context.Context, q store.Querier, tokenID string) ([]contract.ResourceRef, error) {
 	rows, err := q.QueryContext(ctx, `SELECT resource_kind, resource_id FROM agent_token_resources WHERE token_id = ? ORDER BY resource_kind ASC, resource_id ASC`, tokenID)
 	if err != nil {
@@ -261,6 +289,7 @@ func loadTokenResources(ctx context.Context, q store.Querier, tokenID string) ([
 	}
 	return out, rows.Err()
 }
+
 func (s *Service) readTokenBy(ctx context.Context, whereCol, val string) (contract.TokenView, string, error) {
 	var tv contract.TokenView
 	var hash string
@@ -270,11 +299,13 @@ func (s *Service) readTokenBy(ctx context.Context, whereCol, val string) (contra
 			return err
 		}
 		parsed.Resources, err = loadTokenResources(rctx, q, parsed.ID)
-		tv, hash = parsed, h
+		tv = parsed
+		hash = h
 		return err
 	})
 	return tv, hash, err
 }
+
 func (s *Service) loadLiveCallerToken(ctx context.Context, caller Caller) (contract.TokenView, bool) {
 	snap := caller.Token()
 	if snap == nil {
@@ -286,6 +317,7 @@ func (s *Service) loadLiveCallerToken(ctx context.Context, caller Caller) (contr
 	tv, dbHash, err := s.readTokenBy(ctx, "id", snap.ID)
 	return tv, err == nil && (caller.tokenHash == "" || dbHash == caller.tokenHash)
 }
+
 func (s *Service) AuthenticateToken(ctx context.Context, plaintext string) (Caller, error) {
 	if plaintext = strings.TrimSpace(plaintext); !strings.HasPrefix(plaintext, TokenPrefix) {
 		return AnonymousCaller(), unauthErr("invalid agent token format", `run "workbench auth login" to mint a valid token`)
@@ -308,6 +340,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, plaintext string) (Call
 	}
 	return Caller{kind: "token", token: &tv, tokenHash: hash}, nil
 }
+
 func (s *Service) ViewToken(ctx context.Context, tokenID string) (contract.TokenView, error) {
 	tv, _, err := s.readTokenBy(ctx, "id", tokenID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -315,6 +348,7 @@ func (s *Service) ViewToken(ctx context.Context, tokenID string) (contract.Token
 	}
 	return tv, err
 }
+
 func (s *Service) ListTokens(ctx context.Context) ([]contract.TokenView, error) {
 	out := make([]contract.TokenView, 0)
 	return out, s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
@@ -344,6 +378,7 @@ func (s *Service) ListTokens(ctx context.Context) ([]contract.TokenView, error) 
 		return nil
 	})
 }
+
 func (s *Service) EditToken(ctx context.Context, req EditTokenReq) (contract.TokenView, error) {
 	cur, err := s.ViewToken(ctx, req.ID)
 	if err != nil {
@@ -387,6 +422,7 @@ func (s *Service) EditToken(ctx context.Context, req EditTokenReq) (contract.Tok
 	}
 	return s.ViewToken(ctx, req.ID)
 }
+
 func (s *Service) RegenerateToken(ctx context.Context, tokenID string, expiresIn *time.Duration) (contract.MintedTokenView, error) {
 	cur, err := s.ViewToken(ctx, tokenID)
 	if err != nil {
@@ -412,6 +448,7 @@ func (s *Service) RegenerateToken(ctx context.Context, tokenID string, expiresIn
 	updated, err := s.ViewToken(ctx, tokenID)
 	return contract.MintedTokenView{Token: updated, Plaintext: pt}, err
 }
+
 func (s *Service) RevokeToken(ctx context.Context, tokenID string) (contract.TokenView, error) {
 	cur, err := s.ViewToken(ctx, tokenID)
 	if err != nil || cur.RevokedAt != nil {
@@ -426,6 +463,7 @@ func (s *Service) RevokeToken(ctx context.Context, tokenID string) (contract.Tok
 	}
 	return s.ViewToken(ctx, tokenID)
 }
+
 func (s *Service) mutateResource(ctx context.Context, tokenID string, ref contract.ResourceRef, query string) (contract.TokenView, error) {
 	if _, err := s.ViewToken(ctx, tokenID); err != nil {
 		return contract.TokenView{}, err
@@ -438,12 +476,14 @@ func (s *Service) mutateResource(ctx context.Context, tokenID string, ref contra
 	}
 	return s.ViewToken(ctx, tokenID)
 }
+
 func (s *Service) AddResource(ctx context.Context, tokenID string, ref contract.ResourceRef) (contract.TokenView, error) {
 	if ref.Kind == "" || ref.ID == "" {
 		return contract.TokenView{}, diag.NewFault(contract.ErrValidation, "resource kind and id are required", nil)
 	}
 	return s.mutateResource(ctx, tokenID, ref, `INSERT OR IGNORE INTO agent_token_resources (token_id, resource_kind, resource_id) VALUES (?, ?, ?)`)
 }
+
 func (s *Service) RemoveResource(ctx context.Context, tokenID string, ref contract.ResourceRef) (contract.TokenView, error) {
 	return s.mutateResource(ctx, tokenID, ref, `DELETE FROM agent_token_resources WHERE token_id = ? AND resource_kind = ? AND resource_id = ?`)
 }

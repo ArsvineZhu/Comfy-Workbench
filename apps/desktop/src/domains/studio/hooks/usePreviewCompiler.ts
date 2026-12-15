@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  LintDiagnostic, LintRule, LintRulesDocument, PreviewCompileOutput, PromptBasePreset, PromptCollection,
-  PromptScene, ResolvedTokenEntry, TagEntry,
+  LintDiagnostic,
+  LintRule,
+  LintRulesDocument,
+  PreviewCompileOutput,
+  PromptBasePreset,
+  PromptCollection,
+  PromptScene,
+  ResolvedTokenEntry,
+  TagEntry,
 } from "@comfy-workbench/protocol";
 import { callOp, subscribeEvents } from "../../../infra/ipc";
 import { canonicalTagName } from "../model/studioDocument";
@@ -20,6 +27,31 @@ const EMPTY_COMPILE_OUTPUT: PreviewCompileOutput = {
   controlProvenance: {},
   diagnostics: [],
 };
+
+function normalizePreviewCompileOutput(
+  candidate: PreviewCompileOutput | undefined | null,
+): PreviewCompileOutput {
+  if (!candidate || typeof candidate !== "object") {
+    return EMPTY_COMPILE_OUTPUT;
+  }
+  return {
+    positive: typeof candidate.positive === "string" ? candidate.positive : "",
+    negative: typeof candidate.negative === "string" ? candidate.negative : "",
+    displayPositive: typeof candidate.displayPositive === "string" ? candidate.displayPositive : "",
+    displayNegative: typeof candidate.displayNegative === "string" ? candidate.displayNegative : "",
+    positiveTokens: Array.isArray(candidate.positiveTokens) ? candidate.positiveTokens : [],
+    negativeTokens: Array.isArray(candidate.negativeTokens) ? candidate.negativeTokens : [],
+    effectiveControls:
+      candidate.effectiveControls && typeof candidate.effectiveControls === "object"
+        ? candidate.effectiveControls
+        : {},
+    controlProvenance:
+      candidate.controlProvenance && typeof candidate.controlProvenance === "object"
+        ? candidate.controlProvenance
+        : {},
+    diagnostics: Array.isArray(candidate.diagnostics) ? candidate.diagnostics : [],
+  };
+}
 
 interface CompileSnapshotState {
   readonly compiled: PreviewCompileOutput;
@@ -65,7 +97,9 @@ export function usePreviewCompiler(options: {
   const loadLintRules = useCallback(async () => {
     try {
       const doc = await callOp("dictionary.lintRules.get", {});
-      setLintRules(doc);
+      if (doc && Array.isArray(doc.rules)) {
+        setLintRules(doc);
+      }
     } catch {
       // Non-fatal if caller lacks studio read grant or dictionary rules are uninitialized.
     }
@@ -75,7 +109,9 @@ export function usePreviewCompiler(options: {
     let cancelled = false;
     void callOp("dictionary.lintRules.get", {})
       .then((doc) => {
-        if (!cancelled) setLintRules(doc);
+        if (!cancelled && doc && Array.isArray(doc.rules)) {
+          setLintRules(doc);
+        }
       })
       .catch(() => undefined);
     return () => {
@@ -85,10 +121,7 @@ export function usePreviewCompiler(options: {
 
   useEffect(() => {
     return subscribeEvents((ev) => {
-      if (
-        ev.event.kind === "resourceChanged" &&
-        ev.domains.includes("dictionary")
-      ) {
+      if (ev.event.kind === "resourceChanged" && ev.domains.includes("dictionary")) {
         void loadLintRules();
         refreshCompile();
       }
@@ -117,7 +150,11 @@ export function usePreviewCompiler(options: {
           redactNsfw,
         });
         if (seq === compileReqSeqRef.current) {
-          setCompileState({ compiled: res, compiling: false, compileError: null });
+          setCompileState({
+            compiled: normalizePreviewCompileOutput(res),
+            compiling: false,
+            compileError: null,
+          });
         }
       } catch (err) {
         if (seq === compileReqSeqRef.current) {
@@ -130,9 +167,12 @@ export function usePreviewCompiler(options: {
       }
     };
 
-    const timer = setTimeout(() => {
-      void executeCompile();
-    }, immediate ? 0 : PREVIEW_COMPILE_DEBOUNCE_MS);
+    const timer = setTimeout(
+      () => {
+        void executeCompile();
+      },
+      immediate ? 0 : PREVIEW_COMPILE_DEBOUNCE_MS,
+    );
 
     return () => {
       clearTimeout(timer);
@@ -171,8 +211,9 @@ export function usePreviewCompiler(options: {
     void callOp("dictionary.lookup", { tags: missing })
       .then((res) => {
         if (cancelled) return;
+        const entries = res?.entries && typeof res.entries === "object" ? res.entries : {};
         for (const key of missing) {
-          const hit = res.entries[key] ?? null;
+          const hit = entries[key] ?? null;
           knownTagsCacheRef.current.set(key, hit);
         }
         const nextMap = new Map<string, TagEntry>();
@@ -192,7 +233,9 @@ export function usePreviewCompiler(options: {
   const saveLintRules = useCallback(
     async (nextDoc: LintRulesDocument) => {
       const updated = await callOp("dictionary.lintRules.update", nextDoc);
-      setLintRules(updated);
+      if (updated && Array.isArray(updated.rules)) {
+        setLintRules(updated);
+      }
       refreshCompile();
       return updated;
     },

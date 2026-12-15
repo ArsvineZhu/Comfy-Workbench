@@ -2,6 +2,14 @@ package perf_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/domain/assets"
+	"comfy-workbench/internal/domain/dictionary"
+	"comfy-workbench/internal/domain/workflows"
+	"comfy-workbench/internal/host"
+	"comfy-workbench/internal/store"
+	"comfy-workbench/internal/work"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,15 +25,6 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/domain/assets"
-	"comfy-workbench/internal/domain/dictionary"
-	"comfy-workbench/internal/domain/workflows"
-	"comfy-workbench/internal/host"
-	"comfy-workbench/internal/store"
-	"comfy-workbench/internal/work"
 )
 
 func TestMain(m *testing.M) {
@@ -88,7 +87,8 @@ func countAuditRows(ctx context.Context, t *testing.T, h *host.Host) int {
 
 func startPerfHost(t *testing.T, repoRoot string) *host.Host {
 	t.Helper()
-	dataDir, ctx := t.TempDir(), context.Background()
+	dataDir := t.TempDir()
+	ctx := context.Background()
 	if err := os.WriteFile(filepath.Join(dataDir, "tuning.json"), []byte(`{"store":{"readPoolSize":4}}`), 0o600); err != nil {
 		t.Fatalf("write tuning.json: %v", err)
 	}
@@ -113,10 +113,13 @@ func TestBackendHotPathStructuralAndLatencyBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve repo root: %v", err)
 	}
-	h, ctx, owner := startPerfHost(t, modRoot), context.Background(), auth.OwnerCaller()
+	h := startPerfHost(t, modRoot)
+	ctx := context.Background()
+	owner := auth.OwnerCaller()
 
 	t.Run("ReadPoolNonReentrancyAndFailClosedSafetyPrecedence", func(t *testing.T) {
-		srcDir, paths := t.TempDir(), make([]string, 120)
+		srcDir := t.TempDir()
+		paths := make([]string, 120)
 		for i := range 120 {
 			fp := filepath.Join(srcDir, fmt.Sprintf("asset_%03d.png", i))
 			if err := os.WriteFile(fp, makeSolidPNG(t, i), 0o600); err != nil {

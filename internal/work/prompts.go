@@ -12,6 +12,7 @@ type promptWaiter struct {
 	promptID string
 	replyCh  chan string
 }
+
 type promptRegistry struct {
 	mu      sync.Mutex
 	waiters map[contract.JobID]*promptWaiter
@@ -20,6 +21,7 @@ type promptRegistry struct {
 func newPromptRegistry() *promptRegistry {
 	return &promptRegistry{waiters: map[contract.JobID]*promptWaiter{}}
 }
+
 func (r *promptRegistry) register(jobID contract.JobID, promptID string) (*promptWaiter, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -30,6 +32,7 @@ func (r *promptRegistry) register(jobID contract.JobID, promptID string) (*promp
 	r.waiters[jobID] = w
 	return w, nil
 }
+
 func (r *promptRegistry) unregister(jobID contract.JobID, w *promptWaiter) {
 	r.mu.Lock()
 	if r.waiters[jobID] == w {
@@ -37,6 +40,7 @@ func (r *promptRegistry) unregister(jobID contract.JobID, w *promptWaiter) {
 	}
 	r.mu.Unlock()
 }
+
 func (r *promptRegistry) submit(jobID contract.JobID, promptID, value string) error {
 	r.mu.Lock()
 	w, ok := r.waiters[jobID]
@@ -57,6 +61,7 @@ func (r *promptRegistry) submit(jobID contract.JobID, promptID, value string) er
 		return diag.NewFault(contract.ErrConflict, "prompt already answered", map[string]any{"jobId": string(jobID)})
 	}
 }
+
 func (e *Engine) SubmitInput(_ context.Context, jobID contract.JobID, promptID, value string) error {
 	return e.prompts.submit(jobID, promptID, value)
 }

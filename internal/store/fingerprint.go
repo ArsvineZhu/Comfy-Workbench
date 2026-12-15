@@ -39,6 +39,7 @@ func computeFingerprint(ctx context.Context, q Querier) (string, error) {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n;\n")))
 	return hex.EncodeToString(sum[:]), nil
 }
+
 func skipSQLComment(raw string, i int) (int, bool) {
 	n := len(raw)
 	if i+1 < n && raw[i] == '-' && raw[i+1] == '-' {
@@ -55,6 +56,7 @@ func skipSQLComment(raw string, i int) (int, bool) {
 	}
 	return i, false
 }
+
 func scanSingleQuoted(raw string, i int) int {
 	n := len(raw)
 	for i++; i < n; i++ {
@@ -68,12 +70,14 @@ func scanSingleQuoted(raw string, i int) int {
 	}
 	return n
 }
+
 func scanIdentQuoted(raw string, i int) (string, int) {
 	endQuote := raw[i]
 	if endQuote == '[' {
 		endQuote = ']'
 	}
-	start, n := i+1, len(raw)
+	start := i + 1
+	n := len(raw)
 	j := start
 	for j < n && raw[j] != endQuote {
 		j++
@@ -84,10 +88,14 @@ func scanIdentQuoted(raw string, i int) (string, int) {
 	}
 	return raw[start:j], next
 }
+
 func normalizeSQL(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
-	n, pendingSpace, wroteAny, lastWasPunct := len(raw), false, false, false
+	n := len(raw)
+	pendingSpace := false
+	wroteAny := false
+	lastWasPunct := false
 	flushSpace := func() {
 		if pendingSpace && wroteAny {
 			b.WriteByte(' ')
@@ -96,21 +104,26 @@ func normalizeSQL(raw string) string {
 	}
 	for i := 0; i < n; {
 		if next, ok := skipSQLComment(raw, i); ok {
-			i, pendingSpace = next, pendingSpace || (wroteAny && !lastWasPunct)
+			i = next
+			pendingSpace = pendingSpace || (wroteAny && !lastWasPunct)
 			continue
 		}
 		if raw[i] == '\'' {
 			flushSpace()
 			end := scanSingleQuoted(raw, i)
 			b.WriteString(raw[i:end])
-			i, wroteAny, lastWasPunct = end, true, false
+			i = end
+			wroteAny = true
+			lastWasPunct = false
 			continue
 		}
 		if raw[i] == '"' || raw[i] == '`' || raw[i] == '[' {
 			flushSpace()
 			ident, next := scanIdentQuoted(raw, i)
 			b.WriteString(strings.ToLower(ident))
-			i, wroteAny, lastWasPunct = next, true, false
+			i = next
+			wroteAny = true
+			lastWasPunct = false
 			continue
 		}
 		ch := raw[i]
@@ -122,7 +135,8 @@ func normalizeSQL(raw string) string {
 		if ch == '(' || ch == ')' || ch == ',' {
 			pendingSpace = false
 			b.WriteByte(ch)
-			wroteAny, lastWasPunct = true, true
+			wroteAny = true
+			lastWasPunct = true
 			i++
 			continue
 		}
@@ -131,7 +145,8 @@ func normalizeSQL(raw string) string {
 			ch += 'a' - 'A'
 		}
 		b.WriteByte(ch)
-		wroteAny, lastWasPunct = true, false
+		wroteAny = true
+		lastWasPunct = false
 		i++
 	}
 	return strings.TrimRight(strings.TrimSpace(b.String()), "; ")

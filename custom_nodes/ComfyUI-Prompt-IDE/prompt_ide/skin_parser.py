@@ -62,7 +62,9 @@ def _estimate_dim_cool_compensation(
     luma: torch.Tensor, ch_a: torch.Tensor, ch_b: torch.Tensor, chroma: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     h, w = luma.shape
-    bh, bw, border = max(1, h // 7), max(1, w // 7), torch.zeros((h, w), dtype=torch.bool, device=luma.device)
+    bh = max(1, h // 7)
+    bw = max(1, w // 7)
+    border = torch.zeros((h, w), dtype=torch.bool, device=luma.device)
     border[:bh, :] = border[-bh:, :] = border[:, :bw] = border[:, -bw:] = True
     bsel = border & (chroma <= 55.0)
     bg_l50 = torch.median(luma[bsel if bool(bsel.any()) else border])
@@ -73,7 +75,8 @@ def _estimate_dim_cool_compensation(
     ):
         z = torch.zeros((), dtype=luma.dtype, device=luma.device)
         return z, z, z
-    amb_a, amb_b = torch.median(ch_a[csel]), torch.median(ch_b[csel])
+    amb_a = torch.median(ch_a[csel])
+    amb_b = torch.median(ch_b[csel])
     dc = torch.maximum(
         ((48.0 - bg_l50) / 22.0).clamp(0.0, 1.0),
         ((60.0 - bg_l50) / 14.0).clamp(0.0, 1.0) * ((-amb_b - 3.5) / 12.0).clamp(0.0, 1.0),
@@ -89,16 +92,17 @@ def compute_skin_color_gate(
     luma: torch.Tensor, ch_a: torch.Tensor, ch_b: torch.Tensor, chroma: torch.Tensor, *, has_semantic_prior: bool
 ) -> torch.Tensor:
     dc, sa, sb = _estimate_dim_cool_compensation(luma, ch_a, ch_b, chroma)
-    da, db = ch_a - sa, ch_b - sb
-    dc_c, dh = torch.hypot(da, db), torch.remainder(torch.rad2deg(torch.atan2(db, da)), 360.0)
+    da = ch_a - sa
+    db = ch_b - sb
+    dc_c = torch.hypot(da, db)
+    dh = torch.remainder(torch.rad2deg(torch.atan2(db, da)), 360.0)
     ws = smoothstep((dh - 6.0) / 10.0) * (1.0 - smoothstep((dh - 76.0) / 14.0)) * smoothstep((dc_c - 3.0) / 5.0)
     if has_semantic_prior:
-        gate, lf = (
-            torch.maximum(ws, smoothstep((luma - 82.0) / 6.0) * (1.0 - smoothstep((-db - 0.5) / 2.0)) * 0.90),
-            smoothstep((luma - (18.0 - 4.0 * dc)) / 12.0),
-        )
+        gate = torch.maximum(ws, smoothstep((luma - 82.0) / 6.0) * (1.0 - smoothstep((-db - 0.5) / 2.0)) * 0.90)
+        lf = smoothstep((luma - (18.0 - 4.0 * dc)) / 12.0)
     else:
-        gate, lf = ws * smoothstep((da - 0.5) / 2.2), smoothstep((luma - (24.0 - 8.0 * dc)) / 12.0)
+        gate = ws * smoothstep((da - 0.5) / 2.2)
+        lf = smoothstep((luma - (24.0 - 8.0 * dc)) / 12.0)
     return (
         gate
         * lf
@@ -125,10 +129,8 @@ def _load_cached_clipseg(
     model_dir_str: str, device_str: str, dtype_str: str
 ) -> tuple[Callable[..., Mapping[str, torch.Tensor]], _CLIPSegAdapter]:
     tf = importlib.import_module("transformers")
-    pf, mf = (
-        getattr(getattr(tf, "CLIPSegProcessor", None), "from_pretrained", None),
-        getattr(getattr(tf, "CLIPSegForImageSegmentation", None), "from_pretrained", None),
-    )
+    pf = getattr(getattr(tf, "CLIPSegProcessor", None), "from_pretrained", None)
+    mf = getattr(getattr(tf, "CLIPSegForImageSegmentation", None), "from_pretrained", None)
     if not callable(pf) or not callable(mf) or not callable(p_obj := pf(model_dir_str, local_files_only=True)):
         raise RuntimeError("transformers CLIPSeg classes are unavailable")
 
@@ -162,11 +164,9 @@ def _semantic_skin_prob(rgb_hwc: torch.Tensor, guide_l: torch.Tensor, backend: s
         ) and isinstance(d := fn(), torch.device):
             dev = d
     dt = torch.float16 if dev.type == "cuda" else torch.float32
-    pil_img, h, w = (
-        from_array((rgb_hwc.detach().clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).cpu().numpy()),
-        rgb_hwc.shape[0],
-        rgb_hwc.shape[1],
-    )
+    pil_img = from_array((rgb_hwc.detach().clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).cpu().numpy())
+    h = rgb_hwc.shape[0]
+    w = rgb_hwc.shape[1]
     for mdir in cands:
         try:
             proc, model = _load_cached_clipseg(str(mdir), str(dev), "float16" if dt == torch.float16 else "float32")
@@ -198,7 +198,9 @@ def _semantic_skin_prob(rgb_hwc: torch.Tensor, guide_l: torch.Tensor, backend: s
 def compute_auto_skin_mask(
     rgb_hwc: torch.Tensor, lab_hwc: torch.Tensor, *, parser_backend: str = "auto"
 ) -> torch.Tensor:
-    luma, ch_a, ch_b = lab_hwc[..., 0], lab_hwc[..., 1], lab_hwc[..., 2]
+    luma = lab_hwc[..., 0]
+    ch_a = lab_hwc[..., 1]
+    ch_b = lab_hwc[..., 2]
     sem = _semantic_skin_prob(rgb_hwc, luma, parser_backend)
     cg = compute_skin_color_gate(luma, ch_a, ch_b, torch.hypot(ch_a, ch_b), has_semantic_prior=sem is not None)
     return cg if sem is None else (sem * cg).clamp(0.0, 1.0)

@@ -50,7 +50,9 @@ class LiveJobStreamStore {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+    };
   };
 
   private notify(): void {
@@ -60,9 +62,10 @@ class LiveJobStreamStore {
   appendOutput(line: JobOutputLine): void {
     const cur = this.outputs.get(line.jobId) ?? [];
     if (cur.length > 0 && cur[cur.length - 1]!.seq >= line.seq) return;
-    const next = cur.length >= MAX_BUFFERED_LINES_PER_JOB
-      ? [...cur.slice(cur.length - MAX_BUFFERED_LINES_PER_JOB + 1), line]
-      : [...cur, line];
+    const next =
+      cur.length >= MAX_BUFFERED_LINES_PER_JOB
+        ? [...cur.slice(cur.length - MAX_BUFFERED_LINES_PER_JOB + 1), line]
+        : [...cur, line];
     this.outputs.set(line.jobId, next);
     this.notify();
   }
@@ -72,7 +75,10 @@ class LiveJobStreamStore {
     const bySeq = new Map<number, JobOutputLine>();
     for (const l of this.outputs.get(jobId) ?? []) bySeq.set(l.seq, l);
     for (const l of lines) bySeq.set(l.seq, l);
-    this.outputs.set(jobId, [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_BUFFERED_LINES_PER_JOB));
+    this.outputs.set(
+      jobId,
+      [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_BUFFERED_LINES_PER_JOB),
+    );
     this.notify();
   }
 
@@ -120,7 +126,12 @@ function matchesDomainOrTopic(queryKey: readonly unknown[], topics: readonly str
   const opName = queryKey[1];
   return topics.some((raw) => {
     const t = raw.trim();
-    return Boolean(t) && (opName === t || opName.startsWith(`${t}.`) || DOMAIN_OP_PREFIXES[t]?.some((p) => opName === p || opName.startsWith(p)));
+    return (
+      Boolean(t) &&
+      (opName === t ||
+        opName.startsWith(`${t}.`) ||
+        DOMAIN_OP_PREFIXES[t]?.some((p) => opName === p || opName.startsWith(p)))
+    );
   });
 }
 
@@ -152,8 +163,10 @@ function patchJobInCaches(
   queryClient.setQueriesData<JobView>(
     {
       predicate: (q) =>
-        q.queryKey[0] === "op" && q.queryKey[1] === "job.view" &&
-        typeof q.queryKey[2] === "object" && q.queryKey[2] !== null &&
+        q.queryKey[0] === "op" &&
+        q.queryKey[1] === "job.view" &&
+        typeof q.queryKey[2] === "object" &&
+        q.queryKey[2] !== null &&
         (q.queryKey[2] as { id?: string }).id === jobId,
     },
     (existing) => {
@@ -176,14 +189,22 @@ export function applyWorkbenchEvent(queryClient: QueryClient, ev: TaggedEvent): 
         liveJobStreamStore.setPrompt(de.job.id, de.job.pendingPrompt);
       }
       if (!patchJobInCaches(queryClient, de.job.id, () => de.job)) {
-        void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "op" && q.queryKey[1] === "job.list" });
+        void queryClient.invalidateQueries({
+          predicate: (q) => q.queryKey[0] === "op" && q.queryKey[1] === "job.list",
+        });
       }
       break;
     }
     case "jobPrompt": {
       liveJobStreamStore.setPrompt(de.jobId, de.prompt);
-      if (!patchJobInCaches(queryClient, de.jobId, (prev) => prev ? { ...prev, status: "waitingInput", pendingPrompt: de.prompt } : undefined)) {
-        void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "op" && q.queryKey[1] === "job.list" });
+      if (
+        !patchJobInCaches(queryClient, de.jobId, (prev) =>
+          prev ? { ...prev, status: "waitingInput", pendingPrompt: de.prompt } : undefined,
+        )
+      ) {
+        void queryClient.invalidateQueries({
+          predicate: (q) => q.queryKey[0] === "op" && q.queryKey[1] === "job.list",
+        });
       }
       break;
     }
@@ -216,7 +237,9 @@ export function applyWorkbenchEvent(queryClient: QueryClient, ev: TaggedEvent): 
     }
   }
   if (topics.length > 0) {
-    void queryClient.invalidateQueries({ predicate: (query) => matchesDomainOrTopic(query.queryKey, topics) });
+    void queryClient.invalidateQueries({
+      predicate: (query) => matchesDomainOrTopic(query.queryKey, topics),
+    });
   }
 }
 
@@ -227,21 +250,35 @@ export function WorkbenchEventSync(): null {
 }
 
 type OpQueryOpts<N extends OperationName> = Omit<
-  UseQueryOptions<OperationOutput<N>, WorkbenchError, OperationOutput<N>, ReturnType<typeof opQueryKey<N>>>,
+  UseQueryOptions<
+    OperationOutput<N>,
+    WorkbenchError,
+    OperationOutput<N>,
+    ReturnType<typeof opQueryKey<N>>
+  >,
   "queryKey" | "queryFn"
 >;
 
 export function useOpQuery<N extends OperationName>(
   name: N,
-  ...rest: EmptyInput extends OperationInput<N> ? [input?: OperationInput<N>, options?: OpQueryOpts<N>] : [input: OperationInput<N>, options?: OpQueryOpts<N>]
+  ...rest: EmptyInput extends OperationInput<N>
+    ? [input?: OperationInput<N>, options?: OpQueryOpts<N>]
+    : [input: OperationInput<N>, options?: OpQueryOpts<N>]
 ): UseQueryResult<OperationOutput<N>, WorkbenchError> {
   const input = (rest[0] ?? {}) as OperationInput<N>;
-  return useQuery({ queryKey: opQueryKey(name, input), queryFn: () => callOp(name, input), ...rest[1] });
+  return useQuery({
+    queryKey: opQueryKey(name, input),
+    queryFn: () => callOp(name, input),
+    ...rest[1],
+  });
 }
 
 export function useOpMutation<N extends OperationName>(
   name: N,
-  options?: Omit<UseMutationOptions<OperationOutput<N>, WorkbenchError, OperationInput<N>>, "mutationFn"> & {
+  options?: Omit<
+    UseMutationOptions<OperationOutput<N>, WorkbenchError, OperationInput<N>>,
+    "mutationFn"
+  > & {
     readonly invalidateDomains?: readonly string[];
     readonly invalidateTopics?: readonly string[];
   },
@@ -253,7 +290,9 @@ export function useOpMutation<N extends OperationName>(
     mutationFn: (input: OperationInput<N>) => callOp(name, input),
     onSuccess: async (data, variables, onMutateResult, context) => {
       if (mergedTopics.length > 0) {
-        await queryClient.invalidateQueries({ predicate: (q) => matchesDomainOrTopic(q.queryKey, mergedTopics) });
+        await queryClient.invalidateQueries({
+          predicate: (q) => matchesDomainOrTopic(q.queryKey, mergedTopics),
+        });
       }
       await onSuccess?.(data, variables, onMutateResult, context);
     },

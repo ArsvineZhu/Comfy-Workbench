@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -25,16 +26,14 @@ const (
 )
 
 type instanceRecord struct {
-	id, kind, name, baseURL, stageProfile, sessionName string
-	active                                             bool
-	tunnelPort                                         int
-}
-
-type stageScriptPayload struct {
-	Profile           string               `json:"profile"`
-	IncludeDriveLoras bool                 `json:"includeDriveLoras"`
-	Models            []contract.ModelSpec `json:"models"`
-	DriveRoot         string               `json:"driveRoot"`
+	id           string
+	kind         string
+	name         string
+	baseURL      string
+	stageProfile string
+	sessionName  string
+	active       bool
+	tunnelPort   int
 }
 
 // Service manages compute instances, local ComfyUI supervision, Colab sessions, and loopback SSH tunnels.
@@ -51,7 +50,15 @@ type Service struct {
 }
 
 func New(dataDir string, db *store.DB, workEngine *work.Engine, cfg *config.Handle, client *colab.Client, deps Deps) *Service {
-	svc := &Service{dataDir: dataDir, db: db, work: workEngine, cfg: cfg, client: client, deps: deps, tunnels: map[string]*colab.Tunnel{}}
+	svc := &Service{
+		dataDir: dataDir,
+		db:      db,
+		work:    workEngine,
+		cfg:     cfg,
+		client:  client,
+		deps:    deps,
+		tunnels: map[string]*colab.Tunnel{},
+	}
 	if workEngine != nil {
 		workEngine.RegisterJob(work.JobKind{Name: jobKindColabUp, Domain: contract.DomainRemoteSession, Run: svc.runColabUpJob})
 		workEngine.RegisterJob(work.JobKind{Name: jobKindColabStage, Domain: contract.DomainRemoteSession, Run: svc.runColabStageJob})
@@ -65,9 +72,34 @@ func hasParentTraversal(p string) bool {
 	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
 }
 
+func defaultSystemPython() string {
+	if runtime.GOOS == "windows" {
+		return "python"
+	}
+	return "python3"
+}
+
+func (s *Service) resolveDefaultPython() string {
+	if py := strings.TrimSpace(s.deps.PythonExe); py != "" {
+		return py
+	}
+	if s.client != nil {
+		if py := strings.TrimSpace(s.client.Options().PythonPath); py != "" {
+			return py
+		}
+	}
+	return defaultSystemPython()
+}
+
 func (s *Service) newProber() *colab.Prober {
-	prefs, tun := s.cfg.Prefs().Compute, s.cfg.Tuning().External
-	return colab.NewProber(colab.ProberOptions{MaxRedirects: tun.Http.MaxRedirects, ProbeTimeout: prefs.ProbeTimeout, ConnectTimeout: tun.Http.ConnectTimeout, StderrLimit: tun.Process.StderrRing << 10})
+	compTun := s.cfg.Tuning().Compute
+	tun := s.cfg.Tuning().External
+	return colab.NewProber(colab.ProberOptions{
+		MaxRedirects:   tun.Http.MaxRedirects,
+		ProbeTimeout:   compTun.ProbeTimeout,
+		ConnectTimeout: tun.Http.ConnectTimeout,
+		StderrLimit:    tun.Process.StderrRing << 10,
+	})
 }
 
 func (s *Service) defaultLocalURL() string {
@@ -103,8 +135,12 @@ func (s *Service) listInstanceRecords(ctx context.Context) ([]instanceRecord, er
 	}
 	if len(rowsOut) == 0 {
 		rowsOut = []instanceRecord{{
-			id: "local", kind: "local", name: "Local ComfyUI", baseURL: s.defaultLocalURL(),
-			active: s.cfg.Prefs().Compute.Target == "local", stageProfile: s.cfg.Prefs().Compute.DefaultStageProfile,
+			id:           "local",
+			kind:         "local",
+			name:         "Local ComfyUI",
+			baseURL:      s.defaultLocalURL(),
+			active:       s.cfg.Prefs().Compute.Target == "local",
+			stageProfile: s.cfg.Prefs().Compute.DefaultStageProfile,
 		}}
 	}
 	return rowsOut, nil
@@ -151,10 +187,17 @@ func (s *Service) Status(ctx context.Context, _ auth.Access) (contract.ComputeSt
 			activeID = rec.id
 		}
 		views = append(views, contract.ComputeInstanceView{
-			ID: rec.id, Kind: rec.kind, Name: rec.name, BaseURL: rec.baseURL,
-			Active: rec.active, Online: probe.Online, GpuName: probe.GpuName,
-			VramUsedMiB: probe.VramUsedMiB, VramTotalMiB: probe.VramTotalMiB,
-			StageProfile: rec.stageProfile, TunnelState: tunState,
+			ID:           rec.id,
+			Kind:         rec.kind,
+			Name:         rec.name,
+			BaseURL:      rec.baseURL,
+			Active:       rec.active,
+			Online:       probe.Online,
+			GpuName:      probe.GpuName,
+			VramUsedMiB:  probe.VramUsedMiB,
+			VramTotalMiB: probe.VramTotalMiB,
+			StageProfile: rec.stageProfile,
+			TunnelState:  tunState,
 		})
 	}
 	if activeID == "" && len(views) > 0 {
@@ -170,10 +213,21 @@ func (s *Service) ActiveTarget(ctx context.Context) (contract.ComputeTarget, err
 	}
 	for _, inst := range st.Instances {
 		if inst.ID == st.ActiveID || inst.Active {
-			return contract.ComputeTarget{ID: inst.ID, Kind: inst.Kind, Name: inst.Name, BaseURL: inst.BaseURL, Online: inst.Online}, nil
+			return contract.ComputeTarget{
+				ID:      inst.ID,
+				Kind:    inst.Kind,
+				Name:    inst.Name,
+				BaseURL: inst.BaseURL,
+				Online:  inst.Online,
+			}, nil
 		}
 	}
-	return contract.ComputeTarget{ID: "local", Kind: "local", Name: "Local ComfyUI", BaseURL: s.defaultLocalURL()}, nil
+	return contract.ComputeTarget{
+		ID:      "local",
+		Kind:    "local",
+		Name:    "Local ComfyUI",
+		BaseURL: s.defaultLocalURL(),
+	}, nil
 }
 
 func (s *Service) SetActive(ctx context.Context, _ auth.Access, in contract.ComputeSetActiveInput) (contract.ComputeInstanceView, error) {
@@ -201,7 +255,8 @@ func (s *Service) SetActive(ctx context.Context, _ auth.Access, in contract.Comp
 	if baseURL == "" && kind == "local" {
 		baseURL = s.defaultLocalURL()
 	}
-	defProfile, now := s.cfg.Prefs().Compute.DefaultStageProfile, formatTS(time.Now().UTC())
+	defProfile := s.cfg.Prefs().Compute.DefaultStageProfile
+	now := formatTS(time.Now().UTC())
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		if _, err := c.Tx().ExecContext(ctx, `UPDATE compute_instances SET active = 0, updated_at = ?`, now); err != nil {
 			return err
@@ -228,10 +283,7 @@ func (s *Service) SetActive(ctx context.Context, _ auth.Access, in contract.Comp
 }
 
 func (s *Service) Preflight(ctx context.Context, _ auth.Access) (contract.PreflightReport, error) {
-	pyPath := "python3"
-	if s.client != nil && s.client.Options().PythonPath != "" {
-		pyPath = s.client.Options().PythonPath
-	}
+	pyPath := s.resolveDefaultPython()
 	hostProbe := s.newProber().ProbeHost(ctx, pyPath)
 	visionReady := false
 	if s.deps.Models != nil {
@@ -261,7 +313,14 @@ func (s *Service) Preflight(ctx context.Context, _ auth.Access) (contract.Prefli
 	} else if colabAuthed && hostProbe.PythonReady {
 		summary = "READY_CLOUD"
 	}
-	return contract.PreflightReport{LocalGpuAvailable: hostProbe.LocalGpuAvailable, DriverRelease: hostProbe.DriverRelease, PythonReady: hostProbe.PythonReady, VisionModelsReady: visionReady, ColabAuthed: colabAuthed, SummaryCode: summary}, nil
+	return contract.PreflightReport{
+		LocalGpuAvailable: hostProbe.LocalGpuAvailable,
+		DriverRelease:     hostProbe.DriverRelease,
+		PythonReady:       hostProbe.PythonReady,
+		VisionModelsReady: visionReady,
+		ColabAuthed:       colabAuthed,
+		SummaryCode:       summary,
+	}, nil
 }
 
 func (s *Service) LocalStart(ctx context.Context, _ auth.Access, in contract.ComputeLocalStartInput) (contract.ComputeInstanceView, error) {
@@ -269,20 +328,31 @@ func (s *Service) LocalStart(ctx context.Context, _ auth.Access, in contract.Com
 	if s.localProc != nil && s.localProc.Running() {
 		baseURL := s.localProc.BaseURL()
 		s.mu.Unlock()
-		return s.SetActive(ctx, auth.Access{}, contract.ComputeSetActiveInput{ID: "local", Kind: "local", Name: "Local ComfyUI", BaseURL: baseURL})
+		return s.SetActive(ctx, auth.Access{}, contract.ComputeSetActiveInput{
+			ID:      "local",
+			Kind:    "local",
+			Name:    "Local ComfyUI",
+			BaseURL: baseURL,
+		})
 	}
 	s.mu.Unlock()
-	prefs, tun := s.cfg.Prefs().Compute, s.cfg.Tuning().External
-	pyPath := strings.TrimSpace(in.PythonPath)
-	if pyPath == "" && s.client != nil {
-		pyPath = s.client.Options().PythonPath
+	prefs := s.cfg.Prefs().Compute
+	tun := s.cfg.Tuning().External
+	workDir := strings.TrimSpace(in.WorkDir)
+	if workDir == "" {
+		workDir = strings.TrimSpace(s.deps.ComfyRoot)
 	}
+	pyPath := strings.TrimSpace(in.PythonPath)
 	if pyPath == "" {
-		pyPath = "python3"
+		pyPath = s.resolveDefaultPython()
 	}
 	mainPath := strings.TrimSpace(in.MainPath)
 	if mainPath == "" {
-		mainPath = filepath.Join(s.dataDir, "runtime", "ComfyUI", "main.py")
+		if workDir != "" {
+			mainPath = filepath.Join(workDir, "main.py")
+		} else {
+			mainPath = filepath.Join(s.dataDir, "runtime", "ComfyUI", "main.py")
+		}
 	}
 	host := strings.TrimSpace(in.Host)
 	if host == "" {
@@ -292,14 +362,29 @@ func (s *Service) LocalStart(ctx context.Context, _ auth.Access, in contract.Com
 	if port <= 0 {
 		port = prefs.Local.Port
 	}
-	proc, err := colab.StartLocalComfy(context.Background(), colab.LocalComfySpec{PythonPath: pyPath, MainPath: mainPath, WorkDir: in.WorkDir, Host: host, Port: port, ExtraArgs: in.ExtraArgs, Env: in.Env, CancelGrace: prefs.CancelGrace, StderrLimit: tun.Process.StderrRing << 10})
+	proc, err := colab.StartLocalComfy(context.Background(), colab.LocalComfySpec{
+		PythonPath:  pyPath,
+		MainPath:    mainPath,
+		WorkDir:     workDir,
+		Host:        host,
+		Port:        port,
+		ExtraArgs:   in.ExtraArgs,
+		Env:         in.Env,
+		CancelGrace: s.cfg.Tuning().Compute.CancelGrace,
+		StderrLimit: tun.Process.StderrRing << 10,
+	})
 	if err != nil {
 		return contract.ComputeInstanceView{}, err
 	}
 	s.mu.Lock()
 	s.localProc = proc
 	s.mu.Unlock()
-	return s.SetActive(ctx, auth.Access{}, contract.ComputeSetActiveInput{ID: "local", Kind: "local", Name: "Local ComfyUI", BaseURL: proc.BaseURL()})
+	return s.SetActive(ctx, auth.Access{}, contract.ComputeSetActiveInput{
+		ID:      "local",
+		Kind:    "local",
+		Name:    "Local ComfyUI",
+		BaseURL: proc.BaseURL(),
+	})
 }
 
 func (s *Service) LocalStop(ctx context.Context, _ auth.Access) (contract.ComputeInstanceView, error) {
@@ -325,7 +410,12 @@ func (s *Service) LocalStop(ctx context.Context, _ auth.Access) (contract.Comput
 			return inst, nil
 		}
 	}
-	return contract.ComputeInstanceView{ID: "local", Kind: "local", Name: "Local ComfyUI", BaseURL: s.defaultLocalURL()}, nil
+	return contract.ComputeInstanceView{
+		ID:      "local",
+		Kind:    "local",
+		Name:    "Local ComfyUI",
+		BaseURL: s.defaultLocalURL(),
+	}, nil
 }
 
 func (s *Service) Shutdown(_ context.Context) error {

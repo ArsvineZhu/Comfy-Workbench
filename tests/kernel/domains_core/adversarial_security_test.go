@@ -1,6 +1,10 @@
 package domains_core_test
 
 import (
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/domain/assets"
+	"comfy-workbench/internal/domain/models"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/domain/assets"
-	"comfy-workbench/internal/domain/models"
 )
 
 func assertErrCode(t *testing.T, err error, want contract.ErrorCode) {
@@ -24,8 +23,10 @@ func assertErrCode(t *testing.T, err error, want contract.ErrorCode) {
 }
 
 func TestAdversarialModelsAndAssetsPathTraversalSymlinkAndTokenGuards(t *testing.T) {
-	env, ctx := newTestEnv(t, nil), context.Background()
-	owner, outsideDir := auth.OwnerCaller(), t.TempDir()
+	env := newTestEnv(t, nil)
+	ctx := context.Background()
+	owner := auth.OwnerCaller()
+	outsideDir := t.TempDir()
 	outsideTarget := filepath.Join(outsideDir, "protected.safetensors")
 	must(t, os.WriteFile(outsideTarget, []byte("DO_NOT_DELETE"), 0o600))
 	for _, bad := range []contract.ModelSpec{
@@ -45,7 +46,8 @@ func TestAdversarialModelsAndAssetsPathTraversalSymlinkAndTokenGuards(t *testing
 	if _, statErr := os.Stat(outsideTarget); statErr != nil {
 		t.Fatalf("protected file outside comfyRoot was altered: %v", statErr)
 	}
-	pngBytes, realImg := buildPNGWithChunks(t, 32, 32, color.NRGBA{R: 40, G: 90, B: 160, A: 255}, map[string]string{"parameters": "1girl, solo"}, nil), filepath.Join(outsideDir, "secret.png")
+	pngBytes := buildPNGWithChunks(t, 32, 32, color.NRGBA{R: 40, G: 90, B: 160, A: 255}, map[string]string{"parameters": "1girl, solo"}, nil)
+	realImg := filepath.Join(outsideDir, "secret.png")
 	must(t, os.WriteFile(realImg, pngBytes, 0o600))
 	symImg := filepath.Join(t.TempDir(), "linked.png")
 	must(t, os.Symlink(realImg, symImg))
@@ -81,6 +83,7 @@ func mustOK(t testing.TB, err error, args ...any) {
 		t.Fatal(append([]any{err}, args...)...)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {

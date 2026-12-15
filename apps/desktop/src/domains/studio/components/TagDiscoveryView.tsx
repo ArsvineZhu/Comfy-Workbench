@@ -1,41 +1,53 @@
 import { useEffect, useState } from "react";
-import { BookMarked, Check, Plus, Sparkles, Trash2 } from "lucide-react";
+import { BookMarked, Check, PlugZap, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import type { CustomTagEntry, SceneTagGroups, TagEntry } from "@comfy-workbench/protocol";
+import type { MessageKey } from "../../../infra/i18n";
 import { callOp } from "../../../infra/ipc";
 import {
-  Button, Input, SearchInput, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, cn,
+  Button,
+  Disclosure,
+  Input,
+  SearchInput,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+  cn,
 } from "../../../ui";
-import { formatTagPostCount, formatWorkbenchErrorMessage, useStudioText } from "../model/studioText";
+import {
+  formatTagPostCount,
+  formatWorkbenchErrorMessage,
+  useStudioText,
+} from "../model/studioText";
 
 const DICT_CATEGORIES: ReadonlyArray<{
   readonly id: "all" | number;
-  readonly key: string;
-  readonly en: string;
-  readonly zh: string;
+  readonly key: MessageKey;
 }> = [
-  { id: "all", key: "studio.allTags", en: "All", zh: "全部" },
-  { id: 0, key: "studio.generalTags", en: "General", zh: "通用" },
-  { id: 4, key: "studio.characterTags", en: "Character", zh: "角色" },
-  { id: 3, key: "studio.copyrightTags", en: "Series", zh: "作品" },
-  { id: 1, key: "studio.artistTags", en: "Artist", zh: "画师" },
-  { id: 5, key: "studio.metaTags", en: "Meta", zh: "元信息" },
+  { id: "all", key: "studio.allTags" },
+  { id: 0, key: "studio.generalTags" },
+  { id: 4, key: "studio.characterTags" },
+  { id: 3, key: "studio.copyrightTags" },
+  { id: 1, key: "studio.artistTags" },
+  { id: 5, key: "studio.metaTags" },
 ];
 
 const SCENE_GROUP_SPECS: ReadonlyArray<{
   readonly key: keyof SceneTagGroups;
-  readonly enTitle: string;
-  readonly zhTitle: string;
+  readonly titleKey: MessageKey;
   readonly negative?: boolean;
 }> = [
-  { key: "triggers", enTitle: "Triggers", zhTitle: "触发词" },
-  { key: "style", enTitle: "Style", zhTitle: "画风质量" },
-  { key: "character", enTitle: "Character", zhTitle: "角色特征" },
-  { key: "wardrobe", enTitle: "Wardrobe", zhTitle: "服装配饰" },
-  { key: "pose", enTitle: "Action & Pose", zhTitle: "动作姿势" },
-  { key: "environment", enTitle: "Environment", zhTitle: "场景布置" },
-  { key: "lighting", enTitle: "Lighting & Atmosphere", zhTitle: "光线氛围" },
-  { key: "composition", enTitle: "Composition & Framing", zhTitle: "景别构图" },
-  { key: "negative", enTitle: "Negative", zhTitle: "负面词", negative: true },
+  { key: "triggers", titleKey: "studio.groupTriggers" },
+  { key: "style", titleKey: "studio.groupStyle" },
+  { key: "character", titleKey: "studio.groupCharacter" },
+  { key: "wardrobe", titleKey: "studio.groupWardrobe" },
+  { key: "pose", titleKey: "studio.groupPose" },
+  { key: "environment", titleKey: "studio.groupEnvironment" },
+  { key: "lighting", titleKey: "studio.groupLighting" },
+  { key: "composition", titleKey: "studio.groupComposition" },
+  { key: "negative", titleKey: "studio.groupNegative", negative: true },
 ];
 
 const EMPTY_DICT_RESULTS: readonly TagEntry[] = [];
@@ -45,7 +57,7 @@ async function fetchCustomTagItems(q: string): Promise<readonly CustomTagEntry[]
     ...(q.trim() ? { query: q.trim() } : {}),
     limit: 60,
   });
-  return res.items;
+  return Array.isArray(res?.items) ? res.items : [];
 }
 
 export interface TagDiscoveryViewProps {
@@ -63,7 +75,7 @@ export function TagDiscoveryView({
   onCustomTagsChanged,
   onNotify,
 }: TagDiscoveryViewProps): React.JSX.Element {
-  const { locale, tr } = useStudioText();
+  const { t } = useStudioText();
   const [sceneDecompose, setSceneDecompose] = useState<{
     description: string;
     decomposing: boolean;
@@ -96,6 +108,25 @@ export function TagDiscoveryView({
     zh: "",
     category: "0",
   });
+  const [llmForm, setLlmForm] = useState<{
+    loaded: boolean;
+    saving: boolean;
+    testing: boolean;
+    enabled: boolean;
+    endpoint: string;
+    model: string;
+    apiKey: string;
+    hasApiKey: boolean;
+  }>({
+    loaded: false,
+    saving: false,
+    testing: false,
+    enabled: false,
+    endpoint: "",
+    model: "",
+    apiKey: "",
+    hasApiKey: false,
+  });
 
   const { description, decomposing, tagGroups } = sceneDecompose;
   const { query: dictQuery, categoryFilter, hideNsfw } = dictSearch;
@@ -125,7 +156,12 @@ export function TagDiscoveryView({
         hideNsfw,
       })
         .then((res) => {
-          if (!cancelled) setDictSearch((prev) => ({ ...prev, results: res.items }));
+          if (!cancelled) {
+            setDictSearch((prev) => ({
+              ...prev,
+              results: Array.isArray(res?.items) ? res.items : EMPTY_DICT_RESULTS,
+            }));
+          }
         })
         .catch(() => {
           if (!cancelled) setDictSearch((prev) => ({ ...prev, results: EMPTY_DICT_RESULTS }));
@@ -137,10 +173,75 @@ export function TagDiscoveryView({
     };
   }, [categoryFilter, cleanDictQuery, hideNsfw]);
 
+  const handleLoadLlmSettings = async () => {
+    try {
+      const cfg = await callOp("llm.settings.get", {});
+      if (cfg && typeof cfg === "object") {
+        setLlmForm((prev) => ({
+          ...prev,
+          loaded: true,
+          enabled: Boolean(cfg.enabled),
+          endpoint: typeof cfg.endpoint === "string" ? cfg.endpoint : "",
+          model: typeof cfg.model === "string" ? cfg.model : "",
+          hasApiKey: Boolean(cfg.hasApiKey),
+          apiKey: "",
+        }));
+      }
+    } catch (err) {
+      onNotify(formatWorkbenchErrorMessage(err), "error");
+    }
+  };
+
+  const handleSaveLlmSettings = async () => {
+    setLlmForm((prev) => ({ ...prev, saving: true }));
+    try {
+      const updated = await callOp("llm.settings.update", {
+        enabled: llmForm.enabled,
+        endpoint: llmForm.endpoint.trim(),
+        model: llmForm.model.trim(),
+        ...(llmForm.apiKey.trim() ? { apiKey: llmForm.apiKey.trim() } : {}),
+      });
+      setLlmForm((prev) => ({
+        ...prev,
+        saving: false,
+        loaded: true,
+        enabled: Boolean(updated?.enabled ?? prev.enabled),
+        endpoint: typeof updated?.endpoint === "string" ? updated.endpoint : prev.endpoint,
+        model: typeof updated?.model === "string" ? updated.model : prev.model,
+        hasApiKey: Boolean(updated?.hasApiKey ?? (prev.hasApiKey || Boolean(prev.apiKey.trim()))),
+        apiKey: "",
+      }));
+      onNotify(t("studio.llmSettingsSaved"));
+    } catch (err) {
+      setLlmForm((prev) => ({ ...prev, saving: false }));
+      onNotify(formatWorkbenchErrorMessage(err), "error");
+    }
+  };
+
+  const handleTestLlmConnection = async () => {
+    setLlmForm((prev) => ({ ...prev, testing: true }));
+    try {
+      const res = await callOp("llm.testConnection", {
+        ...(llmForm.endpoint.trim() ? { endpoint: llmForm.endpoint.trim() } : {}),
+        ...(llmForm.model.trim() ? { model: llmForm.model.trim() } : {}),
+        ...(llmForm.apiKey.trim() ? { apiKey: llmForm.apiKey.trim() } : {}),
+      });
+      if (res?.ok) {
+        onNotify(t("llm.testOk", { model: res.model || llmForm.model }));
+      } else {
+        onNotify(t("llm.testFail"), "error");
+      }
+    } catch (err) {
+      onNotify(formatWorkbenchErrorMessage(err), "error");
+    } finally {
+      setLlmForm((prev) => ({ ...prev, testing: false }));
+    }
+  };
+
   const handleSceneToTags = async () => {
     const clean = description.trim();
     if (!clean) {
-      onNotify(tr("studio.describeSceneFirst", "Describe the scene you want to create"), "error");
+      onNotify(t("studio.describeSceneFirst"), "error");
       return;
     }
     setSceneDecompose((prev) => ({ ...prev, decomposing: true }));
@@ -154,10 +255,18 @@ export function TagDiscoveryView({
     }
   };
 
-  const handleUpsertCustomTag = async () => {
-    const tag = newCustomForm.tag.trim();
-    if (!tag) return;
+  const guarded = async (fn: () => Promise<void>) => {
     try {
+      await fn();
+    } catch (err) {
+      onNotify(formatWorkbenchErrorMessage(err), "error");
+    }
+  };
+
+  const handleUpsertCustomTag = () =>
+    guarded(async () => {
+      const tag = newCustomForm.tag.trim();
+      if (!tag) return;
       await callOp("dictionary.customTags.upsert", {
         tag,
         category: Number(newCustomForm.category) || 0,
@@ -168,22 +277,16 @@ export function TagDiscoveryView({
       const items = await fetchCustomTagItems(customState.query).catch(() => customState.items);
       setCustomState((prev) => ({ ...prev, items }));
       onCustomTagsChanged();
-      onNotify(tr("studio.tagAllowlisted", "Saved custom tag: {tag}", { tag }));
-    } catch (err) {
-      onNotify(formatWorkbenchErrorMessage(err), "error");
-    }
-  };
+      onNotify(t("studio.tagAllowlisted", { tag }));
+    });
 
-  const handleDeleteCustomTag = async (tag: string) => {
-    try {
+  const handleDeleteCustomTag = (tag: string) =>
+    guarded(async () => {
       await callOp("dictionary.customTags.delete", { tag });
       const items = await fetchCustomTagItems(customState.query).catch(() => customState.items);
       setCustomState((prev) => ({ ...prev, items }));
       onCustomTagsChanged();
-    } catch (err) {
-      onNotify(formatWorkbenchErrorMessage(err), "error");
-    }
-  };
+    });
 
   return (
     <div className="studio-subview-scroll">
@@ -191,38 +294,112 @@ export function TagDiscoveryView({
         <div className="studio-panel-card__head">
           <div className="studio-panel-card__title">
             <Sparkles className="h-4 w-4 text-[var(--geist-blue)]" />
-            <span>{tr("studio.sceneToTags", "Scene description to tags")}</span>
+            <span>{t("studio.sceneToTags")}</span>
           </div>
+          <span className="studio-empty-hint">{t("studio.sceneToTagsHelp")}</span>
         </div>
         <textarea
           rows={3}
           value={description}
           onChange={(e) => setSceneDecompose((prev) => ({ ...prev, description: e.target.value }))}
-          placeholder={tr("studio.sceneToTagsExample", "Example: A girl in a white shirt and pleated skirt looking back on a rooftop at sunset…")}
+          placeholder={t("studio.sceneToTagsExample")}
+          aria-label={t("studio.sceneToTags")}
           className="studio-textarea"
         />
         <div className="studio-panel-card__actions">
-          <Button size="sm" variant="primary" shape="pill" disabled={decomposing} onClick={() => void handleSceneToTags()}>
+          <Button
+            size="sm"
+            variant="primary"
+            shape="pill"
+            disabled={decomposing}
+            onClick={() => void handleSceneToTags()}
+          >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>
-              {decomposing
-                ? tr("studio.matchingTags", "Matching tags…")
-                : tr("studio.generateTagGroups", "Generate tag groups")}
-            </span>
+            <span>{decomposing ? t("studio.matchingTags") : t("studio.generateTagGroups")}</span>
           </Button>
           {tagGroups ? (
             <Button size="sm" variant="secondary" onClick={() => onApplySceneTagGroups(tagGroups)}>
               <Check className="h-3.5 w-3.5" />
-              <span>{tr("studio.importIntoScene", "Import into the current scene")}</span>
+              <span>{t("studio.importIntoScene")}</span>
             </Button>
           ) : null}
         </div>
+
+        <Disclosure
+          defaultOpen={false}
+          onOpenChange={(open) => {
+            if (open && !llmForm.loaded) {
+              void handleLoadLlmSettings();
+            }
+          }}
+          title={t("studio.llmSettings")}
+        >
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-center justify-between text-xs">
+              <span>{t("studio.enableLlm")}</span>
+              <Switch
+                checked={llmForm.enabled}
+                onCheckedChange={(enabled) => setLlmForm((prev) => ({ ...prev, enabled }))}
+                aria-label={t("studio.enableLlm")}
+              />
+            </div>
+            <div className="studio-llm-grid">
+              <Input
+                value={llmForm.endpoint}
+                onChange={(e) => setLlmForm((prev) => ({ ...prev, endpoint: e.target.value }))}
+                placeholder={t("studio.llmEndpointPlaceholder")}
+                aria-label={t("llm.endpoint")}
+                className="font-mono text-xs"
+              />
+              <Input
+                value={llmForm.model}
+                onChange={(e) => setLlmForm((prev) => ({ ...prev, model: e.target.value }))}
+                placeholder={t("studio.modelPlaceholder")}
+                aria-label={t("llm.model")}
+                className="font-mono text-xs"
+              />
+              <Input
+                type="password"
+                value={llmForm.apiKey}
+                onChange={(e) => setLlmForm((prev) => ({ ...prev, apiKey: e.target.value }))}
+                placeholder={
+                  llmForm.hasApiKey
+                    ? t("llm.apiKeySavedPlaceholder")
+                    : t("llm.apiKeyEmptyPlaceholder")
+                }
+                aria-label={t("llm.apiKey")}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={llmForm.saving}
+                onClick={() => void handleSaveLlmSettings()}
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{llmForm.saving ? t("studio.saving") : t("studio.saveConfig")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={llmForm.testing}
+                onClick={() => void handleTestLlmConnection()}
+              >
+                <PlugZap className="h-3.5 w-3.5" />
+                <span>{llmForm.testing ? t("studio.testing") : t("studio.testConnection")}</span>
+              </Button>
+            </div>
+          </div>
+        </Disclosure>
+
         {tagGroups ? (
           <div className="studio-tag-groups-result">
             {SCENE_GROUP_SPECS.map((spec) => {
               const items = tagGroups[spec.key];
               if (!items || items.length === 0) return null;
-              const groupTitle = locale === "zh-CN" ? spec.zhTitle : spec.enTitle;
+              const groupTitle = t(spec.titleKey);
               return (
                 <div key={spec.key} className="studio-tag-group-row">
                   <div className="studio-tag-group-row__head">
@@ -230,13 +407,13 @@ export function TagDiscoveryView({
                     <button
                       type="button"
                       onClick={() => {
-                        const formatted = items.map((t) => t.replace(/_/g, " "));
+                        const formatted = items.map((item) => item.replace(/_/g, " "));
                         if (spec.negative) onInsertNegativeTags(formatted);
                         else onInsertPositiveTags(formatted, groupTitle);
                       }}
                       className="studio-link-btn"
                     >
-                      {tr("studio.insertGroup", "Insert whole group")}
+                      {t("studio.insertGroup")}
                     </button>
                   </div>
                   <div className="studio-section-card__tokens">
@@ -247,7 +424,9 @@ export function TagDiscoveryView({
                           key={tag}
                           type="button"
                           onClick={() =>
-                            spec.negative ? onInsertNegativeTags([clean]) : onInsertPositiveTags([clean], groupTitle)
+                            spec.negative
+                              ? onInsertNegativeTags([clean])
+                              : onInsertPositiveTags([clean], groupTitle)
                           }
                           className="studio-discover-chip"
                         >
@@ -263,17 +442,16 @@ export function TagDiscoveryView({
           </div>
         ) : null}
       </section>
+
       <section className="studio-panel-card">
         <div className="studio-panel-card__head">
-          <span className="studio-panel-card__title">
-            {tr("studio.offlineDictionary", "Offline English–Chinese dictionary")}
-          </span>
+          <span className="studio-panel-card__title">{t("studio.offlineDictionary")}</span>
           <div className="inline-flex items-center gap-1.5 text-xs">
-            <span>Hide NSFW</span>
+            <span>{t("studio.hideNsfwTags")}</span>
             <Switch
               checked={hideNsfw}
               onCheckedChange={(next) => setDictSearch((prev) => ({ ...prev, hideNsfw: next }))}
-              aria-label="Hide NSFW"
+              aria-label={t("studio.hideNsfwTags")}
             />
           </div>
         </div>
@@ -282,7 +460,7 @@ export function TagDiscoveryView({
             <SearchInput
               value={dictQuery}
               onValueChange={(query) => setDictSearch((prev) => ({ ...prev, query }))}
-              placeholder={tr("studio.dictionarySearch", "Search tags, aliases, artist handles, or Chinese glosses…")}
+              placeholder={t("studio.dictionarySearch")}
             />
           </div>
           <div className="studio-dict-cats">
@@ -291,9 +469,12 @@ export function TagDiscoveryView({
                 key={String(cat.id)}
                 type="button"
                 onClick={() => setDictSearch((prev) => ({ ...prev, categoryFilter: cat.id }))}
-                className={cn("studio-cat-pill", categoryFilter === cat.id && "studio-cat-pill--active")}
+                className={cn(
+                  "studio-cat-pill",
+                  categoryFilter === cat.id && "studio-cat-pill--active",
+                )}
               >
-                {tr(cat.key, cat.en)}
+                {t(cat.key)}
               </button>
             ))}
           </div>
@@ -311,31 +492,34 @@ export function TagDiscoveryView({
                 >
                   <Plus className="h-3 w-3 text-[var(--geist-blue)]" />
                   <span className="font-mono">{hit.redacted ? "•••" : formatted}</span>
-                  {hit.zh && !hit.redacted ? <span className="studio-token-chip__zh">{hit.zh}</span> : null}
+                  {hit.zh && !hit.redacted ? (
+                    <span className="studio-token-chip__zh">{hit.zh}</span>
+                  ) : null}
                   {hit.count > 0 ? (
-                    <span className="studio-discover-chip__count">{formatTagPostCount(hit.count)}</span>
+                    <span className="studio-discover-chip__count">
+                      {formatTagPostCount(hit.count)}
+                    </span>
                   ) : null}
                 </button>
               );
             })}
           </div>
         ) : (
-          <div className="studio-empty-hint">
-            {tr("studio.dictionaryEmpty", "Search for a tag, then click a result to add it to the scene.")}
-          </div>
+          <div className="studio-empty-hint">{t("studio.dictionaryEmpty")}</div>
         )}
       </section>
+
       <section className="studio-panel-card">
         <div className="studio-panel-card__head">
           <div className="studio-panel-card__title">
             <BookMarked className="h-4 w-4 text-[var(--geist-blue)]" />
-            <span>{tr("studio.allowlistTag", "Custom Tags & Whitelist")}</span>
+            <span>{t("studio.customTagsTitle")}</span>
           </div>
           <div className="w-52">
             <SearchInput
               value={customState.query}
               onValueChange={(query) => setCustomState((prev) => ({ ...prev, query }))}
-              placeholder="Filter custom tags…"
+              placeholder={t("studio.filterCustomTags")}
             />
           </div>
         </div>
@@ -343,35 +527,35 @@ export function TagDiscoveryView({
           <Input
             value={newCustomForm.tag}
             onChange={(e) => setNewCustomForm((prev) => ({ ...prev, tag: e.target.value }))}
-            placeholder="Custom trigger or artist tag…"
-            aria-label="Custom tag name"
+            placeholder={t("studio.customTagPlaceholder")}
+            aria-label={t("studio.customTagNameAria")}
             className="font-mono text-xs"
           />
           <Input
             value={newCustomForm.zh}
             onChange={(e) => setNewCustomForm((prev) => ({ ...prev, zh: e.target.value }))}
-            placeholder="中文备注 / Gloss (optional)"
-            aria-label="Custom tag gloss"
+            placeholder={t("studio.customTagGlossPlaceholder")}
+            aria-label={t("studio.customTagGlossAria")}
             className="text-xs"
           />
           <Select
             value={newCustomForm.category}
             onValueChange={(category) => setNewCustomForm((prev) => ({ ...prev, category }))}
           >
-            <SelectTrigger className="w-32">
+            <SelectTrigger className="w-32" aria-label={t("studio.tag")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="0">General</SelectItem>
-              <SelectItem value="4">Character</SelectItem>
-              <SelectItem value="1">Artist</SelectItem>
-              <SelectItem value="3">Series</SelectItem>
-              <SelectItem value="5">Meta</SelectItem>
+              <SelectItem value="0">{t("studio.generalTags")}</SelectItem>
+              <SelectItem value="4">{t("studio.characterTags")}</SelectItem>
+              <SelectItem value="1">{t("studio.artistTags")}</SelectItem>
+              <SelectItem value="3">{t("studio.copyrightTags")}</SelectItem>
+              <SelectItem value="5">{t("studio.metaTags")}</SelectItem>
             </SelectContent>
           </Select>
           <Button size="sm" variant="secondary" onClick={() => void handleUpsertCustomTag()}>
             <Plus className="h-3.5 w-3.5" />
-            <span>{tr("common.add", "Add")}</span>
+            <span>{t("common.add")}</span>
           </Button>
         </div>
         {customState.items.length > 0 ? (
@@ -388,7 +572,7 @@ export function TagDiscoveryView({
                 </button>
                 <button
                   type="button"
-                  aria-label={`Delete custom tag ${item.tag}`}
+                  aria-label={t("studio.deleteCustomTagAria", { tag: item.tag })}
                   onClick={() => void handleDeleteCustomTag(item.tag)}
                   className="studio-shared-token__remove"
                 >

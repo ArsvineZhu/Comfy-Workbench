@@ -1,16 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  CollectionBundle, CollectionSummary, PromptBasePreset, PromptCollection, PromptScene, StoredCollection,
+  CollectionBundle,
+  CollectionSummary,
+  PromptBasePreset,
+  PromptCollection,
+  PromptScene,
+  StoredCollection,
   StoredPreset,
 } from "@comfy-workbench/protocol";
 import { callOp, isWorkbenchError, subscribeEvents } from "../../../infra/ipc";
 import {
-  canRedoDraft, canUndoDraft, createDraftHistory, pushDraftHistory, redoDraftHistory, undoDraftHistory,
+  canRedoDraft,
+  canUndoDraft,
+  createDraftHistory,
+  pushDraftHistory,
+  redoDraftHistory,
+  undoDraftHistory,
   type DraftHistory,
 } from "../model/draftHistory";
 import {
-  cloneSceneWithFreshIds, createPromptScene, createStarterCollection, duplicateCollectionWithFreshIds,
-  getActiveScene, reorderSceneWithinCollection, toCollectionSummary, updateSceneInCollection,
+  cloneSceneWithFreshIds,
+  createPromptScene,
+  createStarterCollection,
+  duplicateCollectionWithFreshIds,
+  getActiveScene,
+  reorderSceneWithinCollection,
+  toCollectionSummary,
+  updateSceneInCollection,
 } from "../model/studioDocument";
 import { formatWorkbenchErrorMessage } from "../model/studioText";
 
@@ -28,6 +44,22 @@ interface HierarchySyncState {
   readonly saving: boolean;
   readonly dirty: boolean;
   readonly revisionConflict: boolean;
+}
+
+function normalizeStoredCollection(
+  candidate: StoredCollection | undefined | null,
+  fallback: PromptCollection,
+): StoredCollection {
+  if (candidate && candidate.collection && Array.isArray(candidate.collection.scenes)) {
+    return candidate;
+  }
+  const now = new Date().toISOString();
+  return {
+    collection: fallback,
+    revision: "rev_0",
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 export function useCollectionHierarchy(options: {
@@ -90,10 +122,11 @@ export function useCollectionHierarchy(options: {
       setSyncState((prev) => ({ ...prev, saving: true }));
       try {
         const rev = expectedRev !== undefined ? expectedRev : serverRevisionRef.current;
-        const saved = await callOp("collections.save", {
+        const rawSaved = await callOp("collections.save", {
           collection: docToSave,
           ...(rev ? { expectedRevision: rev } : {}),
         });
+        const saved = normalizeStoredCollection(rawSaved, docToSave);
         replaceSummaryInList(saved);
         if (historyRef.current?.present.id === saved.collection.id) {
           serverRevisionRef.current = saved.revision;
@@ -125,7 +158,9 @@ export function useCollectionHierarchy(options: {
     if (saveTimerRef.current !== null) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
-      if (historyRef.current && dirtyRef.current) await persistActiveDraft(historyRef.current.present);
+      if (historyRef.current && dirtyRef.current) {
+        await persistActiveDraft(historyRef.current.present);
+      }
     }
   }, [persistActiveDraft]);
 
@@ -166,14 +201,16 @@ export function useCollectionHierarchy(options: {
 
   const refreshPresets = useCallback(async () => {
     const res = await callOp("presets.list", {});
-    setStoredPresets(Array.isArray(res?.presets) ? res.presets : []);
-    return res.presets;
+    const list = Array.isArray(res?.presets) ? res.presets : [];
+    setStoredPresets(list);
+    return list;
   }, []);
 
   const refreshCollectionsList = useCallback(async () => {
     const res = await callOp("collections.list", {});
-    setCollections(Array.isArray(res?.collections) ? res.collections : []);
-    return res.collections;
+    const list = Array.isArray(res?.collections) ? res.collections : [];
+    setCollections(list);
+    return list;
   }, []);
 
   const loadCollectionById = useCallback(
@@ -182,7 +219,9 @@ export function useCollectionHierarchy(options: {
       setSyncState((prev) => ({ ...prev, loadingCollection: true }));
       try {
         const stored = await callOp("collections.get", { id });
-        if (seq === loadSeqRef.current) adoptLoadedCollection(stored, preserveHistory);
+        if (seq === loadSeqRef.current && stored?.collection) {
+          adoptLoadedCollection(stored, preserveHistory);
+        }
       } finally {
         if (seq === loadSeqRef.current) {
           setSyncState((prev) => ({ ...prev, loadingCollection: false }));
@@ -202,7 +241,8 @@ export function useCollectionHierarchy(options: {
             sceneTitle: defaultsRef.current.starterSceneTitle,
             sectionTitles: defaultsRef.current.sectionTitles,
           });
-          const created = await callOp("collections.save", { collection: starter });
+          const rawCreated = await callOp("collections.save", { collection: starter });
+          const created = normalizeStoredCollection(rawCreated, starter);
           setCollections([toCollectionSummary(created)]);
           adoptLoadedCollection(created, false);
           return;
@@ -214,7 +254,9 @@ export function useCollectionHierarchy(options: {
         if (targetId) {
           const seq = ++loadSeqRef.current;
           const stored = await callOp("collections.get", { id: targetId });
-          if (seq === loadSeqRef.current) adoptLoadedCollection(stored, false);
+          if (seq === loadSeqRef.current && stored?.collection) {
+            adoptLoadedCollection(stored, false);
+          }
         }
       } catch (err) {
         onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
@@ -325,7 +367,8 @@ export function useCollectionHierarchy(options: {
   const saveCustomCollection = useCallback(
     async (collection: PromptCollection) => {
       await flushPendingSave();
-      const created = await callOp("collections.save", { collection });
+      const rawCreated = await callOp("collections.save", { collection });
+      const created = normalizeStoredCollection(rawCreated, collection);
       adoptLoadedCollection(created, false);
       return created;
     },
@@ -410,7 +453,9 @@ export function useCollectionHierarchy(options: {
   );
   const activePreset = useMemo(() => {
     if (!activeCollection?.basePresetId) return null;
-    return storedPresets.find((sp) => sp.preset.id === activeCollection.basePresetId)?.preset ?? null;
+    return (
+      storedPresets.find((sp) => sp.preset.id === activeCollection.basePresetId)?.preset ?? null
+    );
   }, [activeCollection?.basePresetId, storedPresets]);
 
   const updateActiveScene = useCallback(
@@ -423,16 +468,11 @@ export function useCollectionHierarchy(options: {
     [updateCollection],
   );
 
-  const updateSceneById = useCallback(
-    (sceneId: string, updater: (scene: PromptScene) => PromptScene) => {
-      updateCollection((col) => updateSceneInCollection(col, sceneId, updater));
-    },
-    [updateCollection],
-  );
-
   const selectScene = useCallback(
     (sceneId: string) => {
-      updateCollection((col) => col.activeSceneId === sceneId ? col : { ...col, activeSceneId: sceneId });
+      updateCollection((col) =>
+        col.activeSceneId === sceneId ? col : { ...col, activeSceneId: sceneId },
+      );
     },
     [updateCollection],
   );
@@ -472,7 +512,11 @@ export function useCollectionHierarchy(options: {
         if (col.scenes.length <= 1) return col;
         const remaining = col.scenes.filter((s) => s.id !== sceneId);
         const nextActive = col.activeSceneId === sceneId ? remaining[0]?.id : col.activeSceneId;
-        return { ...col, ...(nextActive ? { activeSceneId: nextActive } : {}), scenes: remaining };
+        return {
+          ...col,
+          ...(nextActive ? { activeSceneId: nextActive } : {}),
+          scenes: remaining,
+        };
       });
     },
     [updateCollection],
@@ -547,7 +591,6 @@ export function useCollectionHierarchy(options: {
     deleteCollectionById,
     updateCollection,
     updateActiveScene,
-    updateSceneById,
     selectScene,
     addScene,
     duplicateScene,

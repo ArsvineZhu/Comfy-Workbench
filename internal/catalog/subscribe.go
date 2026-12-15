@@ -23,6 +23,7 @@ func requirementForEvent(ev contract.TaggedEvent) auth.Requirement {
 	}
 	return auth.Metadata()
 }
+
 func redactEventImages(ev contract.TaggedEvent, imgLevel contract.ImageLevel) (contract.TaggedEvent, bool, bool) {
 	needRank := 0
 	switch ev.Sensitivity {
@@ -45,11 +46,13 @@ func redactEventImages(ev contract.TaggedEvent, imgLevel contract.ImageLevel) (c
 			cpProg := *ju.Job.Progress
 			cpProg.PreviewSHA = ""
 			ju.Job.Progress = &cpProg
-			ev.Event, redacted = ju, true
+			ev.Event = ju
+			redacted = true
 		}
 	}
 	return ev, redacted, false
 }
+
 func (c *Catalog) Subscribe(ctx context.Context, caller auth.Caller, via string, fromSeq uint64) (<-chan contract.TaggedEvent, error) {
 	ctx = diag.WithTrace(ctx, diag.TraceFrom(ctx))
 	failSub := func(err error) (<-chan contract.TaggedEvent, error) {

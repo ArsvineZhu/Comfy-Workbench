@@ -29,6 +29,7 @@ func (s *Service) RegisterSnapshotter(kind contract.ResourceKind, snap Snapshott
 	s.snapshotters[kind] = snap
 	s.snapMu.Unlock()
 }
+
 func (s *Service) getSnapshotter(kind contract.ResourceKind) (Snapshotter, bool) {
 	s.snapMu.RLock()
 	sn, ok := s.snapshotters[kind]
@@ -61,9 +62,11 @@ func validateProposalInputJSON(raw json.RawMessage) (string, error) {
 	}
 	return string(trimmed), nil
 }
+
 func emitProposal(c *work.Change, pv contract.ProposalView) {
 	c.Emit(contract.EventProposalUpdated{Proposal: pv}, []string{"auth", "proposals"}, &pv.Resource, contract.SensMetadata)
 }
+
 func (s *Service) OpenProposal(ctx context.Context, req OpenProposalReq) (contract.ProposalView, error) {
 	if req.Resource.Kind == "" || req.Resource.ID == "" {
 		return contract.ProposalView{}, diag.NewFault(contract.ErrValidation, "proposal requires a target resource", nil)
@@ -83,7 +86,9 @@ func (s *Service) OpenProposal(ctx context.Context, req OpenProposalReq) (contra
 		}
 	}
 	title := cmp.Or(strings.TrimSpace(req.Title), fmt.Sprintf("%s on %s/%s", req.Op, req.Resource.Kind, req.Resource.ID))
-	summary, propID, now := cmp.Or(strings.TrimSpace(req.Summary), title), newID("prp"), time.Now().UTC()
+	summary := cmp.Or(strings.TrimSpace(req.Summary), title)
+	propID := newID("prp")
+	now := time.Now().UTC()
 	var created contract.ProposalView
 	return created, s.work.Change(ctx, func(c *work.Change) error {
 		var nextNum int64
@@ -120,6 +125,7 @@ func scanProposalRow(scanner interface{ Scan(dest ...any) error }) (contract.Pro
 	pv.CanRevert = pv.Status == contract.ProposalMerged && snapStr.Valid && snapStr.String != "" && reverted == 0
 	return pv, snapStr.String, reverted, nil
 }
+
 func queryProposalQ(ctx context.Context, q store.Querier, idOrNumber string) (contract.ProposalView, string, int, error) {
 	pv, snap, rev, err := scanProposalRow(q.QueryRowContext(ctx, `SELECT `+selectProposalCols+` FROM agent_proposals WHERE id = ? OR CAST(number AS TEXT) = ?`, idOrNumber, idOrNumber))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -127,6 +133,7 @@ func queryProposalQ(ctx context.Context, q store.Querier, idOrNumber string) (co
 	}
 	return pv, snap, rev, err
 }
+
 func (s *Service) ActiveCounts(ctx context.Context) (int, int) {
 	var openProps, pendingLogins int
 	_ = s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
@@ -142,6 +149,7 @@ func (s *Service) ActiveCounts(ctx context.Context) (int, int) {
 	s.loginMu.Unlock()
 	return openProps, pendingLogins
 }
+
 func (s *Service) ViewProposal(ctx context.Context, id string) (contract.ProposalView, error) {
 	var out contract.ProposalView
 	return out, s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
@@ -150,6 +158,7 @@ func (s *Service) ViewProposal(ctx context.Context, id string) (contract.Proposa
 		return err
 	})
 }
+
 func (s *Service) ListProposals(ctx context.Context, statusFilter *contract.ProposalStatus, limit int) ([]contract.ProposalView, error) {
 	maxBatch := 100
 	if s.cfg != nil && s.cfg.Tuning().Auth.Proposals.MaxBatch > 0 {
@@ -160,9 +169,11 @@ func (s *Service) ListProposals(ctx context.Context, statusFilter *contract.Prop
 	}
 	out := make([]contract.ProposalView, 0)
 	return out, s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		query, args := `SELECT `+selectProposalCols+` FROM agent_proposals ORDER BY number DESC LIMIT ?`, []any{limit}
+		query := `SELECT ` + selectProposalCols + ` FROM agent_proposals ORDER BY number DESC LIMIT ?`
+		args := []any{limit}
 		if statusFilter != nil && *statusFilter != "" {
-			query, args = `SELECT `+selectProposalCols+` FROM agent_proposals WHERE status = ? ORDER BY number DESC LIMIT ?`, []any{string(*statusFilter), limit}
+			query = `SELECT ` + selectProposalCols + ` FROM agent_proposals WHERE status = ? ORDER BY number DESC LIMIT ?`
+			args = []any{string(*statusFilter), limit}
 		}
 		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -179,6 +190,7 @@ func (s *Service) ListProposals(ctx context.Context, statusFilter *contract.Prop
 		return rows.Err()
 	})
 }
+
 func (s *Service) DiffProposal(ctx context.Context, id string) (contract.ProposalDiff, error) {
 	pv, err := s.ViewProposal(ctx, id)
 	if err != nil {
@@ -202,7 +214,8 @@ func (s *Service) DiffProposal(ctx context.Context, id string) (contract.Proposa
 	slices.Sort(keys)
 	entries := make([]contract.ProposalDiffEntry, 0, len(keys))
 	for _, k := range keys {
-		afterVal, beforeVal := stringifyJSONValue(afterMap[k]), ""
+		afterVal := stringifyJSONValue(afterMap[k])
+		beforeVal := ""
 		if bv, exists := beforeMap[k]; exists {
 			beforeVal = stringifyJSONValue(bv)
 		}
@@ -212,6 +225,7 @@ func (s *Service) DiffProposal(ctx context.Context, id string) (contract.Proposa
 	}
 	return contract.ProposalDiff{Summary: pv.Summary, BaseRevision: pv.BaseRevision, CurrentRevision: curRev, HasConflict: curRev != pv.BaseRevision, Entries: entries}, nil
 }
+
 func stringifyJSONValue(v any) string {
 	if v == nil {
 		return ""
@@ -224,6 +238,7 @@ func stringifyJSONValue(v any) string {
 	}
 	return fmt.Sprint(v)
 }
+
 func (s *Service) MergeProposal(ctx context.Context, id string) (contract.ProposalView, error) {
 	s.proposalMu.Lock()
 	defer s.proposalMu.Unlock()
@@ -269,12 +284,15 @@ func (s *Service) MergeProposal(ctx context.Context, id string) (contract.Propos
 		if n, _ := res.RowsAffected(); n == 0 {
 			return diag.NewFault(contract.ErrConflict, "proposal was concurrently modified", nil)
 		}
-		pv.Status, pv.CanRevert, pv.ResolvedAt = contract.ProposalMerged, snapStr.Valid && snapStr.String != "", &now
+		pv.Status = contract.ProposalMerged
+		pv.CanRevert = snapStr.Valid && snapStr.String != ""
+		pv.ResolvedAt = &now
 		merged = pv
 		emitProposal(c, merged)
 		return nil
 	})
 }
+
 func (s *Service) CloseProposal(ctx context.Context, id string) (contract.ProposalView, error) {
 	s.proposalMu.Lock()
 	defer s.proposalMu.Unlock()
@@ -291,12 +309,15 @@ func (s *Service) CloseProposal(ctx context.Context, id string) (contract.Propos
 		if _, err := c.Tx().ExecContext(ctx, `UPDATE agent_proposals SET status = ?, resolved_at = ? WHERE id = ?`, string(contract.ProposalClosed), formatTS(now), pv.ID); err != nil {
 			return err
 		}
-		pv.Status, pv.CanRevert, pv.ResolvedAt = contract.ProposalClosed, false, &now
+		pv.Status = contract.ProposalClosed
+		pv.CanRevert = false
+		pv.ResolvedAt = &now
 		closedView = pv
 		emitProposal(c, closedView)
 		return nil
 	})
 }
+
 func (s *Service) RevertProposal(ctx context.Context, id string) (contract.ProposalView, error) {
 	s.proposalMu.Lock()
 	defer s.proposalMu.Unlock()

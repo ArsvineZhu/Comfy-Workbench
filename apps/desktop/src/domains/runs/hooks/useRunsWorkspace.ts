@@ -3,7 +3,12 @@ import type { BatchView, JobView, RunInputItem, RunView } from "@comfy-workbench
 import { callOp, subscribeEvents } from "../../../infra/ipc";
 import { useOpMutation, useOpQuery } from "../../../infra/query";
 import {
-  filterOutputsByStage, formatRunsError, isActiveRunState, type OutputStageFilter, type RunStateFilter,
+  filterOutputsByStage,
+  formatRunsError,
+  isActiveRunState,
+  useRunsText,
+  type OutputStageFilter,
+  type RunStateFilter,
 } from "../model/runModels";
 
 const EMPTY_RUNS: readonly RunView[] = [];
@@ -26,7 +31,17 @@ interface RunsFilterSelectionState {
   readonly selectedBatchId: string | null;
 }
 
+function normalizeRunInputsPayload(raw: unknown): readonly RunInputItem[] {
+  if (Array.isArray(raw)) return raw as readonly RunInputItem[];
+  if (raw && typeof raw === "object") {
+    const maybeInputs = (raw as { inputs?: unknown }).inputs;
+    if (Array.isArray(maybeInputs)) return maybeInputs as readonly RunInputItem[];
+  }
+  return EMPTY_INPUTS;
+}
+
 export function useRunsWorkspace() {
+  const { t } = useRunsText();
   const [filterSelection, setFilterSelection] = useState<RunsFilterSelectionState>({
     viewMode: "runs",
     searchQuery: "",
@@ -40,14 +55,8 @@ export function useRunsWorkspace() {
   >({});
   const [notice, setNotice] = useState<RunsNotice | null>(null);
 
-  const {
-    viewMode,
-    searchQuery,
-    stageFilter,
-    stateFilter,
-    selectedSubmissionId,
-    selectedBatchId,
-  } = filterSelection;
+  const { viewMode, searchQuery, stageFilter, stateFilter, selectedSubmissionId, selectedBatchId } =
+    filterSelection;
 
   const setViewMode = useCallback((next: "runs" | "batches") => {
     setFilterSelection((prev) => ({ ...prev, viewMode: next }));
@@ -79,17 +88,23 @@ export function useRunsWorkspace() {
       noticeTimerRef.current = null;
     }, 4000);
   }, []);
+
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
     };
   }, []);
+
   const runsListQuery = useOpQuery("runs.list", { limit: 150 });
   const batchesListQuery = useOpQuery("batches.list", { limit: 60 });
   const jobsListQuery = useOpQuery("job.list", { limit: 100 });
-  const runs = runsListQuery.data?.runs ?? EMPTY_RUNS;
-  const batches = batchesListQuery.data?.batches ?? EMPTY_BATCHES;
-  const jobs = jobsListQuery.data ?? EMPTY_JOBS;
+
+  const runs = Array.isArray(runsListQuery.data?.runs) ? runsListQuery.data.runs : EMPTY_RUNS;
+  const batches = Array.isArray(batchesListQuery.data?.batches)
+    ? batchesListQuery.data.batches
+    : EMPTY_BATCHES;
+  const jobs = Array.isArray(jobsListQuery.data) ? jobsListQuery.data : EMPTY_JOBS;
+
   const jobsByResourceId = useMemo(() => {
     const map = new Map<string, JobView>();
     for (const j of jobs) {
@@ -100,6 +115,7 @@ export function useRunsWorkspace() {
     }
     return map;
   }, [jobs, liveJobsByResourceId]);
+
   const filteredRuns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return runs.filter((run) => {
@@ -127,14 +143,18 @@ export function useRunsWorkspace() {
         run.workflowId.toLowerCase().includes(q) ||
         run.instanceName.toLowerCase().includes(q) ||
         run.positive.toLowerCase().includes(q) ||
-        String(run.params["seed"] ?? "").includes(q)
+        String(run.params?.["seed"] ?? "").includes(q)
       );
     });
   }, [runs, searchQuery, stageFilter, stateFilter]);
+
   const activeRunIndex = filteredRuns.findIndex((r) => r.submissionId === selectedSubmissionId);
-  const selectedRunSummary = (activeRunIndex >= 0 ? filteredRuns[activeRunIndex] : filteredRuns[0]) ?? null;
-  const previousRun = (activeRunIndex >= 0 ? filteredRuns[activeRunIndex + 1] : filteredRuns[1]) ?? null;
+  const selectedRunSummary =
+    (activeRunIndex >= 0 ? filteredRuns[activeRunIndex] : filteredRuns[0]) ?? null;
+  const previousRun =
+    (activeRunIndex >= 0 ? filteredRuns[activeRunIndex + 1] : filteredRuns[1]) ?? null;
   const selectedRunId = selectedRunSummary?.submissionId ?? "";
+
   const selectedRunDetailQuery = useOpQuery(
     "runs.get",
     { submissionId: selectedRunId },
@@ -145,8 +165,15 @@ export function useRunsWorkspace() {
     { submissionId: selectedRunId },
     { enabled: Boolean(selectedRunId) },
   );
-  const selectedRun = selectedRunDetailQuery.data ?? selectedRunSummary;
-  const selectedRunInputs = selectedRunInputsQuery.data ?? EMPTY_INPUTS;
+
+  const selectedRun =
+    selectedRunDetailQuery.data &&
+    typeof selectedRunDetailQuery.data.submissionId === "string" &&
+    Array.isArray(selectedRunDetailQuery.data.outputs)
+      ? selectedRunDetailQuery.data
+      : selectedRunSummary;
+  const selectedRunInputs = normalizeRunInputsPayload(selectedRunInputsQuery.data);
+
   const activeBatchSummary = batches.find((b) => b.id === selectedBatchId) ?? batches[0] ?? null;
   const activeBatchId = activeBatchSummary?.id ?? "";
   const selectedBatchDetailQuery = useOpQuery(
@@ -154,7 +181,11 @@ export function useRunsWorkspace() {
     { id: activeBatchId },
     { enabled: viewMode === "batches" && Boolean(activeBatchId) },
   );
-  const selectedBatch = selectedBatchDetailQuery.data ?? activeBatchSummary;
+  const selectedBatch =
+    selectedBatchDetailQuery.data && Array.isArray(selectedBatchDetailQuery.data.items)
+      ? selectedBatchDetailQuery.data
+      : activeBatchSummary;
+
   const refetchAll = useCallback(async () => {
     await Promise.allSettled([
       runsListQuery.refetch(),
@@ -177,8 +208,10 @@ export function useRunsWorkspace() {
     selectedRunInputsQuery,
     viewMode,
   ]);
+
   const refetchAllRef = useRef(refetchAll);
   refetchAllRef.current = refetchAll;
+
   useEffect(() => {
     return subscribeEvents((ev) => {
       if (ev.event.kind === "jobUpdated") {
@@ -209,6 +242,7 @@ export function useRunsWorkspace() {
       }
     });
   }, []);
+
   const cancelRunMutation = useOpMutation("runs.cancel", {
     invalidateTopics: ["runs"],
     onSuccess: () => {
@@ -216,18 +250,21 @@ export function useRunsWorkspace() {
     },
     onError: (err) => notify(formatRunsError(err), "error"),
   });
+
   const deleteRunMutation = useOpMutation("runs.delete", {
     invalidateTopics: ["runs"],
     onSuccess: (res) => {
       setFilterSelection((prev) =>
-        prev.selectedSubmissionId === res.submissionId
+        prev.selectedSubmissionId === res?.submissionId
           ? { ...prev, selectedSubmissionId: null }
           : prev,
       );
+      notify(t("prompts.toast.runDeleted"));
       void refetchAll();
     },
     onError: (err) => notify(formatRunsError(err), "error"),
   });
+
   const cancelBatchMutation = useOpMutation("runs.cancelBatch", {
     invalidateTopics: ["batches", "runs"],
     onSuccess: () => {
@@ -235,14 +272,19 @@ export function useRunsWorkspace() {
     },
     onError: (err) => notify(formatRunsError(err), "error"),
   });
-  const refreshSingleRun = useCallback(async (submissionId: string) => {
-    try {
-      await callOp("runs.get", { submissionId });
-      await refetchAllRef.current();
-    } catch (err) {
-      notify(formatRunsError(err), "error");
-    }
-  }, [notify]);
+
+  const refreshSingleRun = useCallback(
+    async (submissionId: string) => {
+      try {
+        await callOp("runs.get", { submissionId });
+        await refetchAllRef.current();
+      } catch (err) {
+        notify(formatRunsError(err), "error");
+      }
+    },
+    [notify],
+  );
+
   const activeGenerationJobs = useMemo(() => {
     const list: JobView[] = [];
     for (const job of jobsByResourceId.values()) {
@@ -255,6 +297,7 @@ export function useRunsWorkspace() {
     }
     return list;
   }, [jobsByResourceId]);
+
   return {
     viewMode,
     setViewMode,
@@ -286,8 +329,6 @@ export function useRunsWorkspace() {
     deleteRun: (submissionId: string) => deleteRunMutation.mutate({ submissionId }),
     cancelBatch: (id: string) => cancelBatchMutation.mutate({ id }),
     mutating:
-      cancelRunMutation.isPending ||
-      deleteRunMutation.isPending ||
-      cancelBatchMutation.isPending,
+      cancelRunMutation.isPending || deleteRunMutation.isPending || cancelBatchMutation.isPending,
   };
 }

@@ -24,6 +24,7 @@ type Fragment struct {
 	Owner, DDL string
 	Tables     map[string]DataClass
 }
+
 type Schema struct {
 	fragments   []Fragment
 	fingerprint string
@@ -31,10 +32,12 @@ type Schema struct {
 }
 
 func NewSchema(fragments ...Fragment) (Schema, error) {
-	globalTables, cloned := make(map[string]string), make([]Fragment, 0, len(fragments))
+	globalTables := make(map[string]string)
+	cloned := make([]Fragment, 0, len(fragments))
 	for idx, frag := range fragments {
 		owner := cmp.Or(strings.TrimSpace(frag.Owner), fmt.Sprintf("fragment[%d]", idx))
-		registeredLower, tablesCopy := make(map[string]string, len(frag.Tables)), make(map[string]DataClass, len(frag.Tables))
+		registeredLower := make(map[string]string, len(frag.Tables))
+		tablesCopy := make(map[string]DataClass, len(frag.Tables))
 		for tbl, cls := range frag.Tables {
 			trimmed := strings.TrimSpace(tbl)
 			if trimmed == "" {
@@ -95,7 +98,9 @@ func NewSchema(fragments ...Fragment) (Schema, error) {
 	}
 	return Schema{fragments: cloned, fingerprint: fp, valid: true}, nil
 }
+
 func (s Schema) ExpectedFingerprint() string { return s.fingerprint }
+
 func (s Schema) Fragments() []Fragment {
 	out := make([]Fragment, len(s.fragments))
 	for i, f := range s.fragments {
@@ -103,6 +108,7 @@ func (s Schema) Fragments() []Fragment {
 	}
 	return out
 }
+
 func inspectCreatedTablesAndColumns(ctx context.Context, db *sql.DB, expectedTables map[string]string) error {
 	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
 	if err != nil {
@@ -153,6 +159,7 @@ func inspectCreatedTablesAndColumns(ctx context.Context, db *sql.DB, expectedTab
 	}
 	return nil
 }
+
 func isForbiddenColumnName(name string) bool {
 	switch low := strings.ToLower(strings.TrimSpace(name)); low {
 	case "version", "schemaversion", "schema_version", "apiversion", "api_version", "legacy", "compat", "shim":
@@ -161,6 +168,7 @@ func isForbiddenColumnName(name string) bool {
 		return strings.HasSuffix(low, "_version") || strings.HasSuffix(low, "version")
 	}
 }
+
 func validateAndExtractDDLTables(owner, ddl string) ([]string, error) {
 	tokens := tokenizeSQL(ddl)
 	var tables []string
@@ -194,9 +202,11 @@ func validateAndExtractDDLTables(owner, ddl string) ([]string, error) {
 	}
 	return tables, nil
 }
+
 func isSQLCommentStart(raw string, i int) bool {
 	return i+1 < len(raw) && ((raw[i] == '-' && raw[i+1] == '-') || (raw[i] == '/' && raw[i+1] == '*'))
 }
+
 func tokenizeSQL(raw string) []string {
 	var tokens []string
 	for i, n := 0, len(raw); i < n; {

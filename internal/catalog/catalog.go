@@ -24,12 +24,15 @@ type CallCtx struct {
 	Config *config.Handle
 	Stream *diag.Stream
 }
+
 type registeredOp struct {
 	desc   Descriptor
 	decode func(raw json.RawMessage) (any, error)
 	invoke func(ctx context.Context, x *CallCtx, decoded any) (any, error)
 }
+
 type ScreenshotFunc func(ctx context.Context) (string, string, error)
+
 type Catalog struct {
 	work        *work.Engine
 	auth        *auth.Service
@@ -42,6 +45,7 @@ type Catalog struct {
 	screenshot  ScreenshotFunc
 	activeTgtFn func() string
 }
+
 type protectedCallPayload struct {
 	Op    string          `json:"op"`
 	Input json.RawMessage `json:"input"`
@@ -72,16 +76,19 @@ func New(dataDir string, workEngine *work.Engine, authSvc *auth.Service, cfg *co
 	}
 	return c
 }
+
 func (c *Catalog) SetScreenshotProvider(fn ScreenshotFunc) {
 	c.mu.Lock()
 	c.screenshot = fn
 	c.mu.Unlock()
 }
+
 func (c *Catalog) SetActiveTargetProvider(fn func() string) {
 	c.mu.Lock()
 	c.activeTgtFn = fn
 	c.mu.Unlock()
 }
+
 func Register[In, Out any](c *Catalog, d Descriptor, fn func(ctx context.Context, x *CallCtx, in In) (Out, error)) {
 	if d.Name == "" {
 		panic("catalog.Register: descriptor Name is empty")
@@ -89,7 +96,8 @@ func Register[In, Out any](c *Catalog, d Descriptor, fn func(ctx context.Context
 	if d.Risk == "" {
 		d.Risk = RiskNormal
 	}
-	d.InputType, d.OutputType = reflect.TypeFor[In](), reflect.TypeFor[Out]()
+	d.InputType = reflect.TypeFor[In]()
+	d.OutputType = reflect.TypeFor[Out]()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, exists := c.ops[d.Name]; exists {
@@ -101,6 +109,7 @@ func Register[In, Out any](c *Catalog, d Descriptor, fn func(ctx context.Context
 		invoke: func(ctx context.Context, x *CallCtx, decoded any) (any, error) { return fn(ctx, x, decoded.(In)) },
 	}
 }
+
 func (c *Catalog) Descriptors() []Descriptor {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

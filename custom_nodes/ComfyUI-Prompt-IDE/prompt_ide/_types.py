@@ -4,7 +4,8 @@ from collections.abc import Callable, Sequence
 from typing import Protocol, TypeGuard
 
 JsonObject = dict[str, object]
-InputSpec, PromptNodeMap = tuple[str | list[str], JsonObject] | tuple[str], dict[str, JsonObject]
+InputSpec = tuple[str | list[str], JsonObject] | tuple[str]
+PromptNodeMap = dict[str, JsonObject]
 
 
 class HookServerProtocol(Protocol):

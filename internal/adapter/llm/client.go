@@ -2,6 +2,9 @@ package llm
 
 import (
 	"bytes"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/external"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,10 +13,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/external"
 )
 
 const (
@@ -150,7 +149,8 @@ func (c *Client) doChat(ctx context.Context, resolvedURL, apiKey string, payload
 }
 
 func normalizeEndpointAndModel(endpoint, model string) (string, string, error) {
-	rawURL, cleanModel := strings.TrimSpace(endpoint), strings.TrimSpace(model)
+	rawURL := strings.TrimSpace(endpoint)
+	cleanModel := strings.TrimSpace(model)
 	u, err := url.Parse(rawURL)
 	if rawURL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", "", diag.NewFault(contract.ErrValidation, "llm endpoint must be a valid http or https url", map[string]any{"endpoint": rawURL})
@@ -193,7 +193,8 @@ func classifyStatusError(status int, rawBody []byte) error {
 
 func parseSceneTagGroupsJSON(content string) (contract.SceneTagGroups, error) {
 	trimmed := strings.TrimSpace(content)
-	start, end := strings.IndexByte(trimmed, '{'), strings.LastIndexByte(trimmed, '}')
+	start := strings.IndexByte(trimmed, '{')
+	end := strings.LastIndexByte(trimmed, '}')
 	if start < 0 || end < start {
 		return contract.SceneTagGroups{}, diag.NewFault(contract.ErrUpstream, "llm response did not contain a json object", nil)
 	}

@@ -7,9 +7,10 @@ import (
 	"context"
 	"embed"
 	"fmt"
-	"github.com/pelletier/go-toml/v2"
 	"strconv"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 //go:embed spec/*.toml
@@ -29,6 +30,7 @@ func ensureMap(m *map[string]any) {
 		*m = map[string]any{}
 	}
 }
+
 func loadBaselineSpec(preset string) (specDocument, error) {
 	file := "spec/sdxl_lora.toml"
 	if preset == "locon" {
@@ -50,12 +52,14 @@ func loadBaselineSpec(preset string) (specDocument, error) {
 	ensureMap(&doc.SavingArguments)
 	return doc, nil
 }
+
 func (s *Service) Plan(ctx context.Context, access auth.Access, in contract.LoraPlanInput) (contract.TrainingPlanView, error) {
 	detail, err := s.GetProject(ctx, access, in.ProjectName)
 	if err != nil {
 		return contract.TrainingPlanView{}, err
 	}
-	activeCount, hasMasks := 0, false
+	activeCount := 0
+	hasMasks := false
 	for _, item := range detail.Items {
 		if !item.Excluded {
 			activeCount++
@@ -64,23 +68,27 @@ func (s *Service) Plan(ctx context.Context, access auth.Access, in contract.Lora
 	}
 	return s.computePlan(detail, activeCount, hasMasks, in.VramMiB)
 }
+
 func (s *Service) computePlan(detail contract.LoraProjectDetail, activeCount int, hasMasks bool, vramMiB int) (contract.TrainingPlanView, error) {
 	specDoc, err := loadBaselineSpec(detail.Summary.Preset)
 	if err != nil {
 		return contract.TrainingPlanView{}, err
 	}
 	trainPrefs := s.cfg.Prefs().Lora.Train
+	trainTuning := s.cfg.Tuning().Lora.Train
 	effectiveVram := vramMiB
 	if effectiveVram <= 0 {
-		effectiveVram = s.cfg.Prefs().Compute.Colab.MinFreeVramMib
+		effectiveVram = s.cfg.Tuning().Compute.Colab.MinFreeVramMib
 	}
-	tier, batchSize, gradCkpt := "ultra", 1<<3, false
+	tier := "ultra"
+	batchSize := 1 << 3
+	gradCkpt := false
 	switch {
-	case effectiveVram < trainPrefs.VramLowMib:
+	case effectiveVram < trainTuning.VramLowMib:
 		tier, batchSize, gradCkpt = "low", 1, true
-	case effectiveVram < trainPrefs.VramHighMib:
+	case effectiveVram < trainTuning.VramHighMib:
 		tier, batchSize, gradCkpt = "medium", 2, true
-	case effectiveVram < trainPrefs.VramUltraMib:
+	case effectiveVram < trainTuning.VramUltraMib:
 		tier, batchSize, gradCkpt = "high", 1<<2, true
 	}
 	effBatch := detail.Config.EffectiveBatch
@@ -116,7 +124,8 @@ func (s *Service) computePlan(detail contract.LoraProjectDetail, activeCount int
 		if detail.Config.ConvAlpha != nil && *detail.Config.ConvAlpha > 0 {
 			ca = *detail.Config.ConvAlpha
 		}
-		convDimPtr, convAlphaPtr = &cd, &ca
+		convDimPtr = &cd
+		convAlphaPtr = &ca
 	}
 	unetLR := asSpecFloat(specDoc.OptimizerArguments["unet_lr"], asSpecFloat(specDoc.OptimizerArguments["learning_rate"], 0.0))
 	if detail.Config.UnetLR != nil && *detail.Config.UnetLR > 0 {
@@ -135,12 +144,14 @@ func (s *Service) computePlan(detail contract.LoraProjectDetail, activeCount int
 		VParameterization: isVPred, ZeroTerminalSNR: isVPred, ScaleVPredLossLikeNoisePred: isVPred,
 	}, nil
 }
+
 func (s *Service) RenderTrainConfigTOML(plan contract.TrainingPlanView, datasetConfigPath, outputDir string) ([]byte, error) {
 	specDoc, err := loadBaselineSpec(plan.Preset)
 	if err != nil {
 		return nil, err
 	}
-	trainPrefs, bucketPrefs := s.cfg.Prefs().Lora.Train, s.cfg.Prefs().Lora.Bucket
+	trainPrefs := s.cfg.Prefs().Lora.Train
+	bucketPrefs := s.cfg.Tuning().Lora.Bucket
 	specDoc.ModelArguments["pretrained_model_name_or_path"] = plan.BaseModel
 	specDoc.ModelArguments["v_parameterization"] = plan.VParameterization
 	specDoc.ModelArguments["zero_terminal_snr"] = plan.ZeroTerminalSNR
@@ -186,25 +197,29 @@ type datasetTOMLGeneral struct {
 	MaxBucketReso  int  `toml:"max_bucket_reso"`
 	BucketResoStep int  `toml:"bucket_reso_steps"`
 }
+
 type datasetTOMLSubset struct {
 	ImageDir         string `toml:"image_dir"`
 	NumRepeats       int    `toml:"num_repeats"`
 	CaptionExtension string `toml:"caption_extension"`
 	AlphaMask        bool   `toml:"alpha_mask"`
 }
+
 type datasetTOMLBlock struct {
 	Resolution int                 `toml:"resolution"`
 	BatchSize  int                 `toml:"batch_size"`
 	AlphaMask  bool                `toml:"alpha_mask"`
 	Subsets    []datasetTOMLSubset `toml:"subsets"`
 }
+
 type datasetTOMLDoc struct {
 	General  datasetTOMLGeneral `toml:"general"`
 	Datasets []datasetTOMLBlock `toml:"datasets"`
 }
 
 func (s *Service) RenderDatasetTOML(plan contract.TrainingPlanView, subsetDir string, alphaMask bool) ([]byte, error) {
-	trainPrefs, bucketPrefs := s.cfg.Prefs().Lora.Train, s.cfg.Prefs().Lora.Bucket
+	trainPrefs := s.cfg.Prefs().Lora.Train
+	bucketPrefs := s.cfg.Tuning().Lora.Bucket
 	return toml.Marshal(datasetTOMLDoc{
 		General: datasetTOMLGeneral{EnableBucket: true, MinBucketReso: bucketPrefs.MinSide, MaxBucketReso: bucketPrefs.MaxSide, BucketResoStep: bucketPrefs.Step},
 		Datasets: []datasetTOMLBlock{{
@@ -213,8 +228,10 @@ func (s *Service) RenderDatasetTOML(plan contract.TrainingPlanView, subsetDir st
 		}},
 	})
 }
+
 func parseLoconArgs(raw any) (int, int) {
-	convDim, convAlpha := 1<<4, 1<<3
+	convDim := 1 << 4
+	convAlpha := 1 << 3
 	var items []string
 	switch xs := raw.(type) {
 	case []string:
@@ -242,6 +259,7 @@ func parseLoconArgs(raw any) (int, int) {
 	}
 	return convDim, convAlpha
 }
+
 func asSpecInt(v any, fallback int) int {
 	switch x := v.(type) {
 	case int:
@@ -254,6 +272,7 @@ func asSpecInt(v any, fallback int) int {
 		return fallback
 	}
 }
+
 func asSpecFloat(v any, fallback float64) float64 {
 	switch x := v.(type) {
 	case float64:
@@ -266,6 +285,7 @@ func asSpecFloat(v any, fallback float64) float64 {
 		return fallback
 	}
 }
+
 func asSpecString(v any, fallback string) string {
 	if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
 		return strings.TrimSpace(s)

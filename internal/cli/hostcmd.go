@@ -5,15 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/spf13/cobra"
 	"io"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 func unmarshalRaw(raw json.RawMessage, dst any) error { return json.Unmarshal(raw, dst) }
+
 func attachHostCommand(root *cobra.Command, env *cliEnv) {
 	var background bool
 	var tunnelPort int

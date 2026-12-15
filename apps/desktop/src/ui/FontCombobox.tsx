@@ -19,12 +19,19 @@ function matchFonts(fonts: readonly string[], query: string): string[] {
   if (!query) return fonts.slice(0, MAX_SUGGESTIONS);
   const tokens = query.split(/\s+/);
   const matches = fonts.filter((name) => tokens.every((tok) => name.toLowerCase().includes(tok)));
-  const rank = (name: string) => (name.toLowerCase() === query ? 0 : name.toLowerCase().startsWith(query) ? 1 : 2);
+  const rank = (name: string) =>
+    name.toLowerCase() === query ? 0 : name.toLowerCase().startsWith(query) ? 1 : 2;
   return matches.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).slice(0, MAX_SUGGESTIONS);
 }
 
 export function FontCombobox<T extends string>({
-  label, presets, preset, custom, fonts, onPreset, onFont,
+  label,
+  presets,
+  preset,
+  custom,
+  fonts,
+  onPreset,
+  onFont,
 }: {
   label: string;
   presets: readonly FontPreset<T>[];
@@ -40,16 +47,23 @@ export function FontCombobox<T extends string>({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const customName = custom.trim();
-  const selected = preset === "custom" && customName ? customName : (presets.find((item) => item.value === preset) ?? presets[0])?.label ?? label;
+  const selected =
+    preset === "custom" && customName
+      ? customName
+      : ((presets.find((item) => item.value === preset) ?? presets[0])?.label ?? label);
   const normalized = query.trim().toLowerCase();
 
   const choices = useMemo<FontChoice<T>[]>(() => {
     if (!open) return [];
-    const available = customName && !fonts.some((name) => name.toLowerCase() === customName.toLowerCase()) ? [customName, ...fonts] : fonts;
+    const available =
+      customName && !fonts.some((name) => name.toLowerCase() === customName.toLowerCase())
+        ? [customName, ...fonts]
+        : fonts;
     const matches: FontChoice<T>[] = presets
       .filter((option) => option.label.toLowerCase().includes(normalized))
       .map((option) => ({ kind: "preset", option, label: option.label }));
-    for (const family of matchFonts(available, normalized)) matches.push({ kind: "system", family, label: family });
+    for (const family of matchFonts(available, normalized))
+      matches.push({ kind: "system", family, label: family });
     if (normalized && !matches.some((option) => option.label.toLowerCase() === normalized)) {
       const family = query.trim();
       matches.push({ kind: "typed", family, label: t("prefs.fontPicker.useFamily", { family }) });
@@ -58,7 +72,9 @@ export function FontCombobox<T extends string>({
   }, [customName, fonts, normalized, open, presets, query, t]);
 
   const isSelected = (choice: FontChoice<T>) =>
-    choice.kind === "preset" ? choice.option.value === preset : preset === "custom" && choice.family.toLowerCase() === customName.toLowerCase();
+    choice.kind === "preset"
+      ? choice.option.value === preset
+      : preset === "custom" && choice.family.toLowerCase() === customName.toLowerCase();
 
   const initialIndex = normalized ? 0 : Math.max(0, choices.findIndex(isSelected));
   const index = Math.min(activeIndex ?? initialIndex, choices.length - 1);
@@ -75,16 +91,34 @@ export function FontCombobox<T extends string>({
   };
 
   return (
-    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) { setQuery(""); setActiveIndex(null); } }}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setQuery("");
+          setActiveIndex(null);
+        }
+      }}
+    >
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`${label} ${selected}`} title={selected} className="font-picker__trigger">
-          <span>{selected}</span><ChevronDown aria-hidden="true" />
+        <button
+          type="button"
+          aria-label={`${label} ${selected}`}
+          title={selected}
+          className="font-picker__trigger"
+        >
+          <span>{selected}</span>
+          <ChevronDown aria-hidden="true" />
         </button>
       </PopoverTrigger>
       <PopoverContent className="font-picker__popover" aria-label={label} collisionPadding={12}>
         <SearchInput
           value={query}
-          onValueChange={(next) => { setQuery(next); setActiveIndex(null); }}
+          onValueChange={(next) => {
+            setQuery(next);
+            setActiveIndex(null);
+          }}
           placeholder={t("prefs.fontPicker.search")}
           aria-label={t("prefs.fontPicker.search")}
           role="combobox"
@@ -96,7 +130,9 @@ export function FontCombobox<T extends string>({
             if (event.nativeEvent.isComposing || !choices.length) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
-              setActiveIndex((index + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+              setActiveIndex(
+                (index + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length,
+              );
             } else if (event.key === "Enter") {
               event.preventDefault();
               const choice = choices[index];
@@ -108,10 +144,19 @@ export function FontCombobox<T extends string>({
           {(["preset", "system", "typed"] as const).map((kind) => {
             const rows = choices.filter((option) => option.kind === kind);
             if (!rows.length) return null;
-            const group = kind === "preset" ? t("prefs.fontPicker.presets") : t("prefs.fontPicker.systemFonts");
+            const group =
+              kind === "preset" ? t("prefs.fontPicker.presets") : t("prefs.fontPicker.systemFonts");
             return (
-              <div key={kind} role={kind === "typed" ? undefined : "group"} aria-label={kind === "typed" ? undefined : group}>
-                {kind !== "typed" ? <div aria-hidden="true" className="font-picker__group-title">{group}</div> : null}
+              <div
+                key={kind}
+                role={kind === "typed" ? undefined : "group"}
+                aria-label={kind === "typed" ? undefined : group}
+              >
+                {kind !== "typed" ? (
+                  <div aria-hidden="true" className="font-picker__group-title">
+                    {group}
+                  </div>
+                ) : null}
                 {rows.map((choice) => {
                   const optionIndex = choices.indexOf(choice);
                   const chosen = isSelected(choice);
@@ -130,7 +175,15 @@ export function FontCombobox<T extends string>({
                       onClick={() => pick(choice)}
                     >
                       {choice.kind === "typed" ? <Plus aria-hidden="true" /> : null}
-                      <span style={choice.kind === "system" ? { fontFamily: `${JSON.stringify(choice.family)}, var(--font-ui)` } : undefined}>{choice.label}</span>
+                      <span
+                        style={
+                          choice.kind === "system"
+                            ? { fontFamily: `${JSON.stringify(choice.family)}, var(--font-ui)` }
+                            : undefined
+                        }
+                      >
+                        {choice.label}
+                      </span>
                       {chosen ? <Check className="font-picker__check" aria-hidden="true" /> : null}
                     </button>
                   );

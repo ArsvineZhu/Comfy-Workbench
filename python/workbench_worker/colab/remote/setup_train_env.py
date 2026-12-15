@@ -116,7 +116,8 @@ def main(argv: list[str] | None = None) -> None:
     if cfg.sd_scripts_commit:
         _run(["git", "-C", str(cfg.sd_scripts_dir), *git_ua, "fetch", "--depth", "1", "origin", cfg.sd_scripts_commit])
         _run(["git", "-C", str(cfg.sd_scripts_dir), "checkout", "-q", cfg.sd_scripts_commit])
-    uv, venv_py = shutil.which("uv"), cfg.venv_dir / "bin" / "python"
+    uv = shutil.which("uv")
+    venv_py = cfg.venv_dir / "bin" / "python"
     if not venv_py.exists():
         _run(
             [uv, "venv", "--system-site-packages", str(cfg.venv_dir)]

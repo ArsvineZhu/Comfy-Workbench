@@ -34,7 +34,9 @@ export function SelectContent({
         className={cn("surface-glass motion-surface ui-select-content", className)}
         {...props}
       >
-        <SelectPrimitive.Viewport className="ui-select-viewport">{children}</SelectPrimitive.Viewport>
+        <SelectPrimitive.Viewport className="ui-select-viewport">
+          {children}
+        </SelectPrimitive.Viewport>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );

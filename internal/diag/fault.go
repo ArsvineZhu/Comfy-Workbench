@@ -29,10 +29,13 @@ func (f *Fault) Error() string {
 		return string(code)
 	}
 }
+
 func (f *Fault) Unwrap() error { return f.cause }
+
 func NewFault(code contract.ErrorCode, msg string, params map[string]any) error {
 	return &Fault{code: code, msg: msg, params: redactMap(params)}
 }
+
 func extractAPIError(err error) (contract.APIError, bool) {
 	var apiVal contract.APIError
 	if errors.As(err, &apiVal) {
@@ -44,16 +47,22 @@ func extractAPIError(err error) (contract.APIError, bool) {
 	}
 	return contract.APIError{}, false
 }
+
 func Wrap(err error, code contract.ErrorCode, msg string, params map[string]any) error {
 	out := &Fault{code: code, msg: msg, params: redactMap(params), cause: err}
 	var inner *Fault
 	if err != nil && errors.As(err, &inner) {
-		out.retryable, out.missingPerm, out.suggestion = inner.retryable, inner.missingPerm, inner.suggestion
+		out.retryable = inner.retryable
+		out.missingPerm = inner.missingPerm
+		out.suggestion = inner.suggestion
 	} else if apiErr, ok := extractAPIError(err); ok {
-		out.retryable, out.missingPerm, out.suggestion = apiErr.Retryable, apiErr.MissingPermission, apiErr.Suggestion
+		out.retryable = apiErr.Retryable
+		out.missingPerm = apiErr.MissingPermission
+		out.suggestion = apiErr.Suggestion
 	}
 	return out
 }
+
 func WithSuggestion(err error, missingPerm, suggestion string, retryable bool) error {
 	if err == nil {
 		return nil
@@ -61,14 +70,20 @@ func WithSuggestion(err error, missingPerm, suggestion string, retryable bool) e
 	out := &Fault{retryable: retryable, missingPerm: RedactString(missingPerm), suggestion: RedactString(suggestion), cause: err}
 	var inner *Fault
 	if errors.As(err, &inner) {
-		out.code, out.msg, out.params = inner.code, inner.msg, redactMap(inner.params)
+		out.code = inner.code
+		out.msg = inner.msg
+		out.params = redactMap(inner.params)
 	} else if apiErr, ok := extractAPIError(err); ok {
-		out.code, out.msg, out.params = apiErr.Code, apiErr.Message, redactMap(apiErr.Params)
+		out.code = apiErr.Code
+		out.msg = apiErr.Message
+		out.params = redactMap(apiErr.Params)
 	} else {
-		out.code, out.msg = CodeOf(err), "internal error"
+		out.code = CodeOf(err)
+		out.msg = "internal error"
 	}
 	return out
 }
+
 func CodeOf(err error) contract.ErrorCode {
 	if err == nil {
 		return ""
@@ -88,6 +103,7 @@ func CodeOf(err error) contract.ErrorCode {
 	}
 	return contract.ErrInternal
 }
+
 func Project(ctx context.Context, err error) contract.APIError {
 	traceID := TraceFrom(ctx).ID
 	if err == nil {
@@ -95,9 +111,11 @@ func Project(ctx context.Context, err error) contract.APIError {
 	}
 	var f *Fault
 	if errors.As(err, &f) {
-		code, msg := f.code, RedactString(f.msg)
+		code := f.code
+		msg := RedactString(f.msg)
 		if code == "" {
-			code, msg = contract.ErrInternal, cmp.Or(msg, "internal error")
+			code = contract.ErrInternal
+			msg = cmp.Or(msg, "internal error")
 		}
 		return contract.APIError{Code: code, Message: msg, Params: redactMap(f.params), Retryable: f.retryable, TraceID: traceID, MissingPermission: RedactString(f.missingPerm), Suggestion: RedactString(f.suggestion)}
 	}

@@ -6,7 +6,6 @@ import (
 	"comfy-workbench/internal/diag"
 	"encoding/json"
 	"fmt"
-	"github.com/itchyny/gojq"
 	"io"
 	"reflect"
 	"slices"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"text/template"
+
+	"github.com/itchyny/gojq"
 )
 
 const listJSONFieldsSentinel = "__LIST_FIELDS__"
@@ -43,6 +44,7 @@ func SchemaFieldNames(rt reflect.Type) []string {
 	}
 	return names
 }
+
 func PrintAvailableFields(w io.Writer, fields []string) error {
 	sorted := slices.Clone(fields)
 	slices.Sort(sorted)
@@ -52,6 +54,7 @@ func PrintAvailableFields(w io.Writer, fields []string) error {
 	}
 	return nil
 }
+
 func FormatOutput(w io.Writer, raw json.RawMessage, outType reflect.Type, opts OutputOpts) error {
 	orderedFields := SchemaFieldNames(outType)
 	if opts.JSONFields == listJSONFieldsSentinel {
@@ -101,6 +104,7 @@ func FormatOutput(w io.Writer, raw json.RawMessage, outType reflect.Type, opts O
 	}
 	return renderTabular(w, val, orderedFields, opts.IsTTY)
 }
+
 func extractDynamicKeys(v any) []string {
 	switch x := v.(type) {
 	case map[string]any:
@@ -117,6 +121,7 @@ func extractDynamicKeys(v any) []string {
 	}
 	return nil
 }
+
 func projectJSONFields(val any, spec string, known []string) (any, error) {
 	trimmed := strings.TrimSpace(spec)
 	if trimmed == "*" || strings.EqualFold(trimmed, "all") {
@@ -158,6 +163,7 @@ func projectJSONFields(val any, spec string, known []string) (any, error) {
 		return val, nil
 	}
 }
+
 func runJQ(w io.Writer, val any, expr string) error {
 	query, err := gojq.Parse(expr)
 	if err != nil {
@@ -182,6 +188,7 @@ func runJQ(w io.Writer, val any, expr string) error {
 		_, _ = fmt.Fprintln(w, string(b))
 	}
 }
+
 func formatCell(v any) string {
 	if v == nil {
 		return "-"
@@ -203,6 +210,7 @@ func formatCell(v any) string {
 		return fmt.Sprint(x)
 	}
 }
+
 func orderedKeysForObject(m map[string]any, schemaOrder []string) []string {
 	var cols []string
 	for _, k := range schemaOrder {
@@ -219,11 +227,14 @@ func orderedKeysForObject(m map[string]any, schemaOrder []string) []string {
 	slices.Sort(cols)
 	return cols
 }
+
 func renderTabular(w io.Writer, val any, schemaOrder []string, isTTY bool) error {
-	dst, flush := w, func() error { return nil }
+	dst := w
+	flush := func() error { return nil }
 	if isTTY {
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-		dst, flush = tw, tw.Flush
+		dst = tw
+		flush = tw.Flush
 	}
 	switch typed := val.(type) {
 	case []any:

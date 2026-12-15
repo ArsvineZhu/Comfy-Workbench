@@ -1,10 +1,9 @@
 package main
 
 import (
+	"comfy-workbench/internal/cli"
 	"context"
 	"os"
-
-	"comfy-workbench/internal/cli"
 )
 
 func main() {

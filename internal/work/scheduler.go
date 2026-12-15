@@ -2,6 +2,9 @@ package work
 
 import (
 	"cmp"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/store"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -11,10 +14,6 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/store"
 )
 
 func (e *Engine) schedulerLoop() {
@@ -28,11 +27,13 @@ func (e *Engine) schedulerLoop() {
 		}
 	}
 }
+
 func (e *Engine) isStopping() bool {
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	return e.stopping
 }
+
 func (e *Engine) dispatchReadyJobs() {
 	if e.isStopping() {
 		return
@@ -76,8 +77,12 @@ func (e *Engine) dispatchReadyJobs() {
 			if _, err := c.Tx().ExecContext(context.Background(), `UPDATE jobs SET status = ?, started_at = ?, updated_at = ? WHERE id = ?`, string(contract.JobRunning), formatTS(now), formatTS(now), string(cand.id)); err != nil {
 				return err
 			}
-			v.Status, v.StartedAt, v.UpdatedAt = contract.JobRunning, &now, now
-			startedView, payloadStr, claimed = v, payload, true
+			v.Status = contract.JobRunning
+			v.StartedAt = &now
+			v.UpdatedAt = now
+			startedView = v
+			payloadStr = payload
+			claimed = true
 			var cancel context.CancelFunc
 			jobCtx, cancel = context.WithCancel(diag.WithTrace(context.Background(), diag.Trace{ID: v.TraceID, SpanID: "job"}))
 			handle = &activeJobHandle{cancel: cancel, done: make(chan struct{})}
@@ -94,6 +99,7 @@ func (e *Engine) dispatchReadyJobs() {
 		go e.executeJob(jobCtx, handle, jk, startedView, payloadStr)
 	}
 }
+
 func (e *Engine) executeJob(ctx context.Context, handle *activeJobHandle, jk JobKind, view contract.JobView, payloadStr string) {
 	defer e.runWG.Done()
 	defer close(handle.done)
@@ -127,12 +133,14 @@ func (e *Engine) executeJob(ctx context.Context, handle *activeJobHandle, jk Job
 		if err != nil || cur.Status.IsTerminal() {
 			return err
 		}
-		now, finalStatus := time.Now().UTC(), contract.JobSucceeded
+		now := time.Now().UTC()
+		finalStatus := contract.JobSucceeded
 		var resCol, errCol sql.NullString
 		if runErr == nil && ctx.Err() == nil {
 			if res != nil {
 				if b, err := json.Marshal(res); err == nil {
-					resCol, cur.Result = sql.NullString{String: string(b), Valid: true}, json.RawMessage(b)
+					resCol = sql.NullString{String: string(b), Valid: true}
+					cur.Result = json.RawMessage(b)
 				}
 			}
 		} else {
@@ -167,11 +175,15 @@ func (e *Engine) executeJob(ctx context.Context, handle *activeJobHandle, jk Job
 			string(finalStatus), resCol, errCol, formatTS(now), formatTS(now), string(view.ID)); err != nil {
 			return err
 		}
-		cur.Status, cur.PendingPrompt, cur.FinishedAt, cur.UpdatedAt = finalStatus, nil, &now, now
+		cur.Status = finalStatus
+		cur.PendingPrompt = nil
+		cur.FinishedAt = &now
+		cur.UpdatedAt = now
 		emitJobUpdate(c, cur)
 		return nil
 	})
 }
+
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.activeMu.Lock()
 	if e.stopping {
@@ -218,13 +230,16 @@ type Job struct {
 }
 
 func (j *Job) ID() contract.JobID { return j.id }
-func (j *Job) Trace() diag.Trace  { return j.trace }
+
+func (j *Job) Trace() diag.Trace { return j.trace }
+
 func (j *Job) Payload(dst any) error {
 	if len(j.rawPayload) == 0 {
 		return nil
 	}
 	return json.Unmarshal(j.rawPayload, dst)
 }
+
 func (j *Job) mutateActive(fn func(tctx context.Context, c *Change, cur *contract.JobView, now time.Time) error) error {
 	tctx := diag.WithTrace(context.Background(), j.trace)
 	return j.engine.Change(tctx, func(c *Change) error {
@@ -235,6 +250,7 @@ func (j *Job) mutateActive(fn func(tctx context.Context, c *Change, cur *contrac
 		return fn(tctx, c, &cur, time.Now().UTC())
 	})
 }
+
 func (j *Job) Progress(p contract.JobProgress) {
 	if b, err := json.Marshal(p); err == nil {
 		_ = j.mutateActive(func(tctx context.Context, c *Change, cur *contract.JobView, now time.Time) error {
@@ -245,14 +261,19 @@ func (j *Job) Progress(p contract.JobProgress) {
 				return err
 			}
 			cp := p
-			cur.Progress, cur.UpdatedAt = &cp, now
+			cur.Progress = &cp
+			cur.UpdatedAt = now
 			emitJobUpdate(c, *cur)
 			return nil
 		})
 	}
 }
+
 func (j *Job) Output(stream, line string) {
-	stream, clean, seq, now := cmp.Or(stream, "stdout"), diag.RedactString(line), j.outputSeq.Add(1), time.Now().UTC()
+	stream = cmp.Or(stream, "stdout")
+	clean := diag.RedactString(line)
+	seq := j.outputSeq.Add(1)
+	now := time.Now().UTC()
 	ctx := diag.WithTrace(context.Background(), j.trace)
 	_ = j.engine.Change(ctx, func(c *Change) error {
 		if _, err := c.Tx().ExecContext(ctx, `INSERT INTO job_outputs (job_id, seq, at, stream, line) VALUES (?, ?, ?, ?, ?)`, string(j.id), seq, formatTS(now), stream, clean); err != nil {
@@ -262,6 +283,7 @@ func (j *Job) Output(stream, line string) {
 		return nil
 	})
 }
+
 func (j *Job) clearWaitingPrompt() {
 	_ = j.mutateActive(func(tctx context.Context, c *Change, cur *contract.JobView, now time.Time) error {
 		if cur.Status != contract.JobWaitingInput {
@@ -270,11 +292,14 @@ func (j *Job) clearWaitingPrompt() {
 		if _, err := c.Tx().ExecContext(tctx, `UPDATE jobs SET status = ?, pending_prompt_json = NULL, updated_at = ? WHERE id = ?`, string(contract.JobRunning), formatTS(now), string(j.id)); err != nil {
 			return err
 		}
-		cur.Status, cur.PendingPrompt, cur.UpdatedAt = contract.JobRunning, nil, now
+		cur.Status = contract.JobRunning
+		cur.PendingPrompt = nil
+		cur.UpdatedAt = now
 		emitJobUpdate(c, *cur)
 		return nil
 	})
 }
+
 func (j *Job) AwaitInput(ctx context.Context, prompt contract.InteractivePrompt) (string, error) {
 	if prompt.PromptID == "" {
 		var b [6]byte
@@ -298,7 +323,9 @@ func (j *Job) AwaitInput(ctx context.Context, prompt contract.InteractivePrompt)
 			return err
 		}
 		cp := prompt
-		cur.Status, cur.PendingPrompt, cur.UpdatedAt = contract.JobWaitingInput, &cp, now
+		cur.Status = contract.JobWaitingInput
+		cur.PendingPrompt = &cp
+		cur.UpdatedAt = now
 		emitJobUpdate(c, *cur)
 		c.Emit(contract.EventJobPrompt{JobID: j.id, Prompt: prompt}, []string{"jobs", string(j.domain)}, j.resource, contract.SensMetadata)
 		return nil

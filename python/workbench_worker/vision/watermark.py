@@ -58,19 +58,18 @@ def decode_predictions(
     if predictions.ndim != 3 or predictions.shape[0] != 1 or predictions.shape[1] != 5:
         raise ValueError(f"Unexpected watermark detector output: {predictions.shape}")
     sc = min(canvas / width, canvas / height)
-    dw, dh = max(1, round(width * sc)), max(1, round(height * sc))
-    left, top, rows = (canvas - dw) // 2, (canvas - dh) // 2, predictions[0].T
+    dw = max(1, round(width * sc))
+    dh = max(1, round(height * sc))
+    left = (canvas - dw) // 2
+    top = (canvas - dh) // 2
+    rows = predictions[0].T
     valid = np.isfinite(rows).all(axis=1) & (rows[:, 4] >= confidence_min) & (rows[:, 2] > 0) & (rows[:, 3] > 0)
     cands: list[dict[str, float]] = []
     for cx, cy, w, h, score in rows[valid]:
-        x0, y0 = (
-            max(0.0, min(1.0, (float(cx) - float(w) / 2 - left) / dw)),
-            max(0.0, min(1.0, (float(cy) - float(h) / 2 - top) / dh)),
-        )
-        x1, y1 = (
-            max(0.0, min(1.0, (float(cx) + float(w) / 2 - left) / dw)),
-            max(0.0, min(1.0, (float(cy) + float(h) / 2 - top) / dh)),
-        )
+        x0 = max(0.0, min(1.0, (float(cx) - float(w) / 2 - left) / dw))
+        y0 = max(0.0, min(1.0, (float(cy) - float(h) / 2 - top) / dh))
+        x1 = max(0.0, min(1.0, (float(cx) + float(w) / 2 - left) / dw))
+        y1 = max(0.0, min(1.0, (float(cy) + float(h) / 2 - top) / dh))
         if x1 - x0 >= 0.001 and y1 - y0 >= 0.001:
             cands.append(
                 {
@@ -102,8 +101,11 @@ class WatermarkDetector:
                 enable_mem_pattern=False,
             )
         else:
-            self._session, self.providers = session, session.get_providers()
-        in_meta, self._output, self._lock = self._session.get_inputs()[0], self._session.get_outputs()[0].name, Lock()
+            self._session = session
+            self.providers = session.get_providers()
+        in_meta = self._session.get_inputs()[0]
+        self._output = self._session.get_outputs()[0].name
+        self._lock = Lock()
         self._input = in_meta.name
         self._model_crop_side = (
             in_meta.shape[2]
@@ -157,7 +159,7 @@ class WatermarkDetector:
             raise ValueError("Parameter 'cropSide' is required when watermark model input dimensions are dynamic.")
         if (rf := full_side if full_side is not None else (rc * 3) // 2) <= 0:
             raise ValueError("Parameter 'fullSide' must be positive.")
-        rgb = ImageOps.exif_transpose(image).convert("RGB")
+        rgb = (ImageOps.exif_transpose(image) or image).convert("RGB")
         w, h = rgb.size
         with self._lock:
             res = self._detect_images(
@@ -168,7 +170,8 @@ class WatermarkDetector:
                 iou_threshold=iou_threshold,
             )[0]
             if max(w, h) > rf:
-                cw, ch = max(1, round(w * 0.5)), max(1, round(h * 0.5))
+                cw = max(1, round(w * 0.5))
+                ch = max(1, round(h * 0.5))
                 pos = [(x, y) for x in (0, w - cw) for y in (0, h - ch)]
                 batches = self._detect_images(
                     [rgb.crop((x, y, x + cw, y + ch)) for x, y in pos],

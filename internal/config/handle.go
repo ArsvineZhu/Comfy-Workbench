@@ -1,6 +1,8 @@
 package config
 
 import (
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,18 +17,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 type Committer interface {
 	CommitFile(ctx context.Context, path string, data []byte, events ...contract.StagedEvent) error
 }
+
 type compiledSetting struct {
 	desc    contract.ConfigDescriptor
 	pattern *regexp.Regexp
 }
+
 type Handle struct {
 	dataDir         string
 	ordered         []compiledSetting
@@ -46,8 +47,11 @@ func Load(dataDir string) (*Handle, error) {
 		return nil, diag.NewFault(contract.ErrDataDirUnusable, "data directory path is not a directory", map[string]any{"dataDir": dataDir})
 	}
 	descriptors := RegistryDescriptors()
-	ordered, byKey := make([]compiledSetting, len(descriptors)), make(map[string]compiledSetting, len(descriptors))
-	prefPrefixes, tuningPrefixes, values := make(map[string]bool), make(map[string]bool), make(map[string]any, len(descriptors))
+	ordered := make([]compiledSetting, len(descriptors))
+	byKey := make(map[string]compiledSetting, len(descriptors))
+	prefPrefixes := make(map[string]bool)
+	tuningPrefixes := make(map[string]bool)
+	values := make(map[string]any, len(descriptors))
 	for i, d := range descriptors {
 		var re *regexp.Regexp
 		if d.Pattern != "" {
@@ -84,7 +88,8 @@ func Load(dataDir string) (*Handle, error) {
 			values[k] = v
 		}
 	}
-	boot, persisted := make(map[string]any, len(values)), make(map[string]any, len(values))
+	boot := make(map[string]any, len(values))
+	persisted := make(map[string]any, len(values))
 	for k, v := range values {
 		boot[k], persisted[k] = cloneValue(v), cloneValue(v)
 	}
@@ -92,8 +97,10 @@ func Load(dataDir string) (*Handle, error) {
 	h.storeSnapshots(persisted)
 	return h, nil
 }
+
 func (h *Handle) storeSnapshots(values map[string]any) {
-	p, t := DefaultPreferences(), DefaultTuning()
+	p := DefaultPreferences()
+	t := DefaultTuning()
 	for _, cs := range h.ordered {
 		if v, ok := values[cs.desc.Key]; ok {
 			if cs.desc.Carrier == contract.CarrierPreferences {
@@ -106,6 +113,7 @@ func (h *Handle) storeSnapshots(values map[string]any) {
 	h.prefsPtr.Store(p)
 	h.tuningPtr.Store(t)
 }
+
 func (h *Handle) BindCommitter(c Committer) {
 	if c != nil {
 		h.mu.Lock()
@@ -113,8 +121,11 @@ func (h *Handle) BindCommitter(c Committer) {
 		h.mu.Unlock()
 	}
 }
+
 func (h *Handle) Prefs() *Preferences { return h.prefsPtr.Load() }
-func (h *Handle) Tuning() *Tuning     { return h.tuningPtr.Load() }
+
+func (h *Handle) Tuning() *Tuning { return h.tuningPtr.Load() }
+
 func (h *Handle) Descriptors() []contract.ConfigDescriptor {
 	out := make([]contract.ConfigDescriptor, len(h.ordered))
 	for i, cs := range h.ordered {
@@ -122,6 +133,7 @@ func (h *Handle) Descriptors() []contract.ConfigDescriptor {
 	}
 	return out
 }
+
 func (h *Handle) List() []contract.ConfigEntryView {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -131,6 +143,7 @@ func (h *Handle) List() []contract.ConfigEntryView {
 	}
 	return out
 }
+
 func (h *Handle) Get(key string) (contract.ConfigEntryView, error) {
 	cs, ok := h.byKey[key]
 	if !ok {
@@ -140,6 +153,7 @@ func (h *Handle) Get(key string) (contract.ConfigEntryView, error) {
 	defer h.mu.RUnlock()
 	return h.entryViewLocked(cs), nil
 }
+
 func (h *Handle) lookupWritable(isOwner bool, key string) (compiledSetting, error) {
 	cs, ok := h.byKey[key]
 	if !ok {
@@ -150,6 +164,7 @@ func (h *Handle) lookupWritable(isOwner bool, key string) (compiledSetting, erro
 	}
 	return cs, nil
 }
+
 func (h *Handle) Set(ctx context.Context, isOwner bool, key string, rawVal any) (contract.SetConfigOutcome, error) {
 	cs, err := h.lookupWritable(isOwner, key)
 	if err != nil {
@@ -161,6 +176,7 @@ func (h *Handle) Set(ctx context.Context, isOwner bool, key string, rawVal any) 
 	}
 	return h.applyMutation(ctx, cs, coerced)
 }
+
 func (h *Handle) Reset(ctx context.Context, isOwner bool, key string) (contract.SetConfigOutcome, error) {
 	cs, err := h.lookupWritable(isOwner, key)
 	if err != nil {
@@ -168,6 +184,7 @@ func (h *Handle) Reset(ctx context.Context, isOwner bool, key string) (contract.
 	}
 	return h.applyMutation(ctx, cs, cloneValue(cs.desc.Default))
 }
+
 func (h *Handle) PendingRestart() []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -180,10 +197,12 @@ func (h *Handle) PendingRestart() []string {
 	slices.Sort(out)
 	return out
 }
+
 func (h *Handle) applyMutation(ctx context.Context, cs compiledSetting, newVal any) (contract.SetConfigOutcome, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	key, nextPersisted := cs.desc.Key, make(map[string]any, len(h.persisted))
+	key := cs.desc.Key
+	nextPersisted := make(map[string]any, len(h.persisted))
 	for k, v := range h.persisted {
 		nextPersisted[k] = cloneValue(v)
 	}
@@ -193,7 +212,8 @@ func (h *Handle) applyMutation(ctx context.Context, cs compiledSetting, newVal a
 	if err != nil {
 		return contract.SetConfigOutcome{}, diag.Wrap(err, contract.ErrInternal, "failed to serialize config carrier", map[string]any{"key": key})
 	}
-	carrierPath, sens := filepath.Join(h.dataDir, preferencesFileName), contract.SensMetadata
+	carrierPath := filepath.Join(h.dataDir, preferencesFileName)
+	sens := contract.SensMetadata
 	if cs.desc.Carrier == contract.CarrierTuning {
 		carrierPath = filepath.Join(h.dataDir, tuningFileName)
 	}
@@ -218,6 +238,7 @@ func (h *Handle) applyMutation(ctx context.Context, cs compiledSetting, newVal a
 	}
 	return contract.SetConfigOutcome{Key: key, Value: cloneValue(newVal), Effect: cs.desc.Effect, PendingRestart: pending}, nil
 }
+
 func (h *Handle) entryViewLocked(cs compiledSetting) contract.ConfigEntryView {
 	val := h.persisted[cs.desc.Key]
 	return contract.ConfigEntryView{
@@ -310,6 +331,13 @@ func validateAndNormalizeValue(filePath string, cs compiledSetting, rawVal any, 
 		if !ok {
 			return bad("expected string list for %s, got %T", loc, rawVal)
 		}
+		if len(desc.Choices) > 0 {
+			for _, item := range items {
+				if !slices.Contains(desc.Choices, item) {
+					return bad("invalid choice %q in %s (allowed: %v)", item, loc, desc.Choices)
+				}
+			}
+		}
 		if cs.pattern != nil {
 			for _, item := range items {
 				if !cs.pattern.MatchString(item) {
@@ -322,6 +350,7 @@ func validateAndNormalizeValue(filePath string, cs compiledSetting, rawVal any, 
 		return bad("unsupported config kind %q for %s", desc.Kind, loc)
 	}
 }
+
 func parseIntegerValue(raw any, strictInt bool) (int64, bool) {
 	switch v := raw.(type) {
 	case json.Number:
@@ -348,6 +377,7 @@ func parseIntegerValue(raw any, strictInt bool) (int64, bool) {
 	}
 	return 0, false
 }
+
 func parseFloatValue(raw any) (float64, bool) {
 	var f float64
 	switch v := raw.(type) {
@@ -370,6 +400,7 @@ func parseFloatValue(raw any) (float64, bool) {
 	}
 	return f, !math.IsNaN(f) && !math.IsInf(f, 0)
 }
+
 func parseStringList(raw any) ([]string, bool) {
 	if v, ok := raw.([]string); ok {
 		return slices.Clone(v), true
@@ -386,6 +417,7 @@ func parseStringList(raw any) ([]string, bool) {
 	}
 	return out, true
 }
+
 func formatCleanDuration(d time.Duration) string {
 	for _, u := range []struct {
 		unit   time.Duration
@@ -400,6 +432,7 @@ func formatCleanDuration(d time.Duration) string {
 	}
 	return d.String()
 }
+
 func valuesEqual(kind contract.ConfigKind, a, b any) bool {
 	switch kind {
 	case contract.KindBool, contract.KindString, contract.KindEnum, contract.KindPath:
@@ -424,6 +457,7 @@ func valuesEqual(kind contract.ConfigKind, a, b any) bool {
 		return false
 	}
 }
+
 func toDuration(v any) (time.Duration, bool) {
 	if x, ok := v.(time.Duration); ok {
 		return x, true
@@ -434,12 +468,14 @@ func toDuration(v any) (time.Duration, bool) {
 	}
 	return 0, false
 }
+
 func cloneValue(v any) any {
 	if xs, ok := v.([]string); ok {
 		return slices.Clone(xs)
 	}
 	return v
 }
+
 func cloneFloatPtr(p *float64) *float64 {
 	if p == nil {
 		return nil
@@ -447,6 +483,7 @@ func cloneFloatPtr(p *float64) *float64 {
 	v := *p
 	return &v
 }
+
 func cloneDescriptor(d contract.ConfigDescriptor) contract.ConfigDescriptor {
 	d.Default = cloneValue(d.Default)
 	d.Min, d.Max, d.Step = cloneFloatPtr(d.Min), cloneFloatPtr(d.Max), cloneFloatPtr(d.Step)

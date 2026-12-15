@@ -1,7 +1,13 @@
-import { useCallback } from "react";
-import type { APIError, JobView, RunOutputItem, RunView } from "@comfy-workbench/protocol";
-import { isWorkbenchError } from "../../../infra/ipc";
-import { useI18n } from "../../../infra/i18n";
+import type {
+  APIError,
+  JobView,
+  RunInputItem,
+  RunOutputItem,
+  RunView,
+} from "@comfy-workbench/protocol";
+import { isWorkbenchError, mediaUrl } from "../../../infra/ipc";
+import { useI18n, type Locale, type MessageKey, type Translate } from "../../../infra/i18n";
+import type { StudioInboundDraft } from "../../../infra/navigation";
 
 export type OutputStageFilter = "all" | "final" | "hires" | "base";
 export type RunStateFilter = "all" | "active" | "succeeded" | "failed";
@@ -15,27 +21,69 @@ export interface ComfyNodeErrorDetail {
   readonly traceback?: readonly string[];
 }
 
-export type RunsTranslateFn = (key: string, fallback: string, params?: Record<string, string | number>) => string;
-
-function interpolate(template: string, params?: Record<string, string | number>): string {
-  if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (_, k: string) => params[k] !== undefined ? String(params[k]) : `{${k}}`);
-}
-
 export function useRunsText(): {
-  readonly locale: "zh-CN" | "en-US";
-  readonly t: (key: string, params?: Record<string, string | number>) => string;
-  readonly tr: RunsTranslateFn;
+  readonly locale: Locale;
+  readonly t: Translate;
 } {
   const { locale, t } = useI18n();
-  const tr: RunsTranslateFn = useCallback(
-    (key, fallback, params) => {
-      const resolved = t(key, params);
-      return resolved && resolved !== key ? resolved : interpolate(fallback, params);
-    },
-    [t],
-  );
-  return { locale, t, tr };
+  return { locale, t };
+}
+
+export function resolveLivePreviewUrl(
+  previewSha: string | null | undefined,
+  fallbackVariant: "blob" | "thumb" = "blob",
+): string | null {
+  if (!previewSha) return null;
+  const trimmed = previewSha.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("preview:")) {
+    const id = trimmed.slice("preview:".length);
+    return id ? `/_wb/media/preview/${encodeURIComponent(id)}` : null;
+  }
+  return mediaUrl(fallbackVariant, trimmed);
+}
+
+export function runStateMessageKey(rawState: string): MessageKey | null {
+  switch (rawState.trim().toLowerCase()) {
+    case "running":
+      return "run.state.running";
+    case "succeeded":
+      return "run.state.succeeded";
+    case "failed":
+      return "run.state.failed";
+    case "interrupted":
+      return "run.state.interrupted";
+    case "cancelled":
+      return "run.state.cancelled";
+    case "compiling":
+      return "run.state.compiling";
+    case "queued":
+      return "run.state.queued";
+    default:
+      return null;
+  }
+}
+
+export function outputStageMessageKey(rawStage: string): MessageKey {
+  switch (rawStage.trim().toLowerCase()) {
+    case "final":
+      return "prompts.output.final";
+    case "hires":
+    case "refined":
+    case "upscale":
+    case "upscaled":
+      return "prompts.output.refined";
+    case "base":
+      return "prompts.output.base";
+    case "pose":
+      return "prompts.output.pose";
+    case "wash":
+      return "prompts.output.wash";
+    case "saved":
+      return "prompts.output.saved";
+    default:
+      return "prompts.output.preview";
+  }
 }
 
 export function classifyOutputStageBucket(rawStage: string): Exclude<OutputStageFilter, "all"> {
@@ -80,7 +128,8 @@ function parseSingleNodeError(raw: unknown): ComfyNodeErrorDetail | null {
   const nodeId = typeof rec["nodeId"] === "string" ? rec["nodeId"] : undefined;
   const nodeType = typeof rec["nodeType"] === "string" ? rec["nodeType"] : undefined;
   const exceptionType = typeof rec["exceptionType"] === "string" ? rec["exceptionType"] : undefined;
-  const exceptionMessage = typeof rec["exceptionMessage"] === "string" ? rec["exceptionMessage"] : undefined;
+  const exceptionMessage =
+    typeof rec["exceptionMessage"] === "string" ? rec["exceptionMessage"] : undefined;
   const traceback = Array.isArray(rec["traceback"])
     ? rec["traceback"].filter((line): line is string => typeof line === "string")
     : undefined;
@@ -159,16 +208,15 @@ export interface StructuredRunParams {
   readonly promptNodeCount: number;
 }
 
-function findControlValue(
-  controls: Record<string, unknown>,
-  matchers: readonly string[],
-): unknown {
+function findControlValue(controls: Record<string, unknown>, matchers: readonly string[]): unknown {
   for (const key of matchers) {
     if (key in controls) return controls[key];
   }
   for (const [k, v] of Object.entries(controls)) {
     const lower = k.toLowerCase();
-    if (matchers.some((m) => lower.endsWith(`:${m.toLowerCase()}`) || lower === m.toLowerCase())) return v;
+    if (matchers.some((m) => lower.endsWith(`:${m.toLowerCase()}`) || lower === m.toLowerCase())) {
+      return v;
+    }
   }
   return undefined;
 }
@@ -179,14 +227,13 @@ function asPositiveNumber(val: unknown): number | null {
 }
 
 export function extractStructuredRunParams(run: RunView): StructuredRunParams {
-  const p = run.params;
+  const p = run.params ?? {};
   const workflowName =
-    typeof p["workflowName"] === "string" && p["workflowName"]
-      ? p["workflowName"]
-      : run.workflowId;
+    typeof p["workflowName"] === "string" && p["workflowName"] ? p["workflowName"] : run.workflowId;
   const rawSeed = p["seed"] ?? p["seedUsed"];
   const seed = typeof rawSeed === "number" && Number.isFinite(rawSeed) ? Math.trunc(rawSeed) : null;
-  const collectionId = typeof p["collectionId"] === "string" && p["collectionId"] ? p["collectionId"] : null;
+  const collectionId =
+    typeof p["collectionId"] === "string" && p["collectionId"] ? p["collectionId"] : null;
   const sceneId = typeof p["sceneId"] === "string" && p["sceneId"] ? p["sceneId"] : null;
   const effMap =
     p["effectiveControls"] && typeof p["effectiveControls"] === "object"
@@ -216,7 +263,7 @@ export function extractStructuredRunParams(run: RunView): StructuredRunParams {
   const effectiveControls: Array<readonly [string, string]> = Object.entries(effMap)
     .filter(([, v]) => v !== undefined && v !== null && String(v) !== "")
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => [ k, typeof v === "object" ? JSON.stringify(v) : String(v), ]);
+    .map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v) : String(v)]);
   const promptGraph =
     p["promptGraph"] && typeof p["promptGraph"] === "object"
       ? (p["promptGraph"] as Record<string, unknown>)
@@ -241,9 +288,52 @@ export function extractStructuredRunParams(run: RunView): StructuredRunParams {
   };
 }
 
+export function buildStudioDraftFromRun(
+  run: RunView,
+  inputs: readonly RunInputItem[],
+  fallbackTitle: string,
+): Omit<StudioInboundDraft, "id"> {
+  const structured = extractStructuredRunParams(run);
+  const p = run.params ?? {};
+  const rawOverrides =
+    p["overrides"] && typeof p["overrides"] === "object"
+      ? (p["overrides"] as Record<string, unknown>)
+      : p["effectiveControls"] && typeof p["effectiveControls"] === "object"
+        ? (p["effectiveControls"] as Record<string, unknown>)
+        : {};
+  const inputAssets: Record<string, string> = {};
+  if (p["inputAssets"] && typeof p["inputAssets"] === "object") {
+    for (const [k, v] of Object.entries(p["inputAssets"] as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim()) {
+        inputAssets[k] = v.trim();
+      }
+    }
+  }
+  for (const item of inputs) {
+    if (item.assetSha256) {
+      const key = item.bindingKey || `${item.nodeId}:${item.inputName}`;
+      inputAssets[key] = item.assetSha256;
+    }
+  }
+  return {
+    title: run.title || fallbackTitle,
+    positive: run.positive,
+    negative: run.negative,
+    workflowName: structured.workflowName || null,
+    overrides: rawOverrides,
+    inputAssets,
+    ...(structured.seed !== null ? { seedUsed: structured.seed } : {}),
+    collectionId: structured.collectionId,
+    sceneId: structured.sceneId,
+    source: "history",
+  };
+}
+
 export function formatCompactRunMeta(structured: StructuredRunParams): string {
   const parts: string[] = [];
-  if (structured.width && structured.height) parts.push(`${structured.width}×${structured.height}`);
+  if (structured.width && structured.height) {
+    parts.push(`${structured.width}×${structured.height}`);
+  }
   if (structured.steps !== null) parts.push(`${structured.steps}st`);
   if (structured.cfg !== null) parts.push(`CFG ${structured.cfg}`);
   if (structured.seed !== null) parts.push(`#${structured.seed}`);
@@ -264,8 +354,8 @@ export function diffPromptTags(
   const prevSet = new Set(prevList.map((s) => s.toLowerCase()));
   const curSet = new Set(curList.map((s) => s.toLowerCase()));
   return {
-    added: curList.filter((t) => !prevSet.has(t.toLowerCase())),
-    removed: prevList.filter((t) => !curSet.has(t.toLowerCase())),
+    added: curList.filter((tag) => !prevSet.has(tag.toLowerCase())),
+    removed: prevList.filter((tag) => !curSet.has(tag.toLowerCase())),
   };
 }
 
@@ -273,7 +363,7 @@ export function isActiveRunState(state: string): boolean {
   return state === "queued" || state === "compiling" || state === "running";
 }
 
-export function formatRunTimestamp(iso: string, locale: "zh-CN" | "en-US"): string {
+export function formatRunTimestamp(iso: string, locale: Locale): string {
   if (!iso) return "";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;

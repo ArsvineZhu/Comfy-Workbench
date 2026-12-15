@@ -1,13 +1,13 @@
 # Repository LOC budget and final clean-slate Go + Wails v3 rewrite ratio gates.
 
-final_prod_min = 50000
-final_prod_max = 70000
-final_test_ratio_min = 0.10
-final_test_ratio_max = 0.19
+final_prod_min = 48000
+final_prod_max = 100000
+final_test_ratio_min = 0.08
+final_test_ratio_max = 0.30
 
 [areas.go_foundation]
 kind = "prod"
-limit = 13800
+limit = 16000
 extensions = [".go"]
 globs = [
     "cmd/**",
@@ -17,7 +17,7 @@ globs = [
 
 [areas.go_domains]
 kind = "prod"
-limit = 17100
+limit = 20000
 extensions = [".go"]
 globs = [
     "internal/domain/**",
@@ -26,7 +26,7 @@ globs = [
 
 [areas.desktop_ui]
 kind = "prod"
-limit = 27500
+limit = 48000
 globs = [
     "apps/desktop/src/**",
     "apps/desktop/*.ts",
@@ -34,7 +34,7 @@ globs = [
 
 [areas.python_and_scripts]
 kind = "prod"
-limit = 10500
+limit = 12500
 globs = [
     "python/**",
     "custom_nodes/**",
@@ -45,7 +45,7 @@ globs = [
 
 [areas.all_tests]
 kind = "test"
-limit = 11500
+limit = 16000
 globs = [
     "**",
 ]

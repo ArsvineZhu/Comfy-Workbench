@@ -1,6 +1,8 @@
 package store
 
 import (
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"database/sql"
 	"fmt"
@@ -10,9 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 
 	// Register pure-Go SQLite database/sql driver.
 	_ "modernc.org/sqlite"
@@ -24,6 +23,7 @@ type Limits struct {
 	ReadPoolSize int
 	BusyTimeout  time.Duration
 }
+
 type ErrSchemaMismatch struct{ Expected, Found string }
 
 func (e *ErrSchemaMismatch) Error() string {
@@ -34,10 +34,12 @@ type Querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
+
 type DB struct {
 	reader      *sql.DB
 	fingerprint string
 }
+
 type WritePool struct{ writer *sql.DB }
 
 func openSQLitePool(ctx context.Context, dsn, dbPath, label string, conns int) (*sql.DB, error) {
@@ -53,6 +55,7 @@ func openSQLitePool(ctx context.Context, dsn, dbPath, label string, conns int) (
 	}
 	return pool, nil
 }
+
 func Open(dbPath string, schema Schema, limits Limits) (*DB, *WritePool, error) {
 	if strings.TrimSpace(dbPath) == "" {
 		return nil, nil, diag.NewFault(contract.ErrDataDirUnusable, "database path is empty", nil)
@@ -72,7 +75,8 @@ func Open(dbPath string, schema Schema, limits Limits) (*DB, *WritePool, error) 
 	} else if limits.BusyTimeout < 0 {
 		busyMs = 0
 	}
-	busyStr, ctx := strconv.FormatInt(busyMs, 10), context.Background()
+	busyStr := strconv.FormatInt(busyMs, 10)
+	ctx := context.Background()
 	writer, err := openSQLitePool(ctx, dbPath+"?"+url.Values{"_txlock": {"immediate"}, "_journal_mode": {"WAL"}, "_synchronous": {"NORMAL"}, "_foreign_keys": {"ON"}, "_busy_timeout": {busyStr}}.Encode(), dbPath, "writer connection", 1)
 	if err != nil {
 		return nil, nil, err
@@ -123,16 +127,20 @@ func Open(dbPath string, schema Schema, limits Limits) (*DB, *WritePool, error) 
 	}
 	return &DB{reader: reader, fingerprint: found}, wp, nil
 }
+
 func (db *DB) Read(ctx context.Context, fn func(ctx context.Context, q Querier) error) error {
 	return fn(ctx, db.reader)
 }
+
 func (db *DB) Fingerprint() string { return db.fingerprint }
+
 func (db *DB) Close() error {
 	if db == nil || db.reader == nil {
 		return nil
 	}
 	return db.reader.Close()
 }
+
 func (w *WritePool) WithImmediateTx(ctx context.Context, fn func(tx *sql.Tx) error) (err error) {
 	tx, err := w.writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -152,6 +160,7 @@ func (w *WritePool) WithImmediateTx(ctx context.Context, fn func(tx *sql.Tx) err
 	}
 	return tx.Commit()
 }
+
 func (w *WritePool) Close() error {
 	if w == nil || w.writer == nil {
 		return nil

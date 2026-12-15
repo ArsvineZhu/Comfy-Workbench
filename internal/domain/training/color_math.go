@@ -87,7 +87,8 @@ func labF(t float64) float64 {
 // ComputeImageLab samples visible pixels of img on a bounded grid and returns mean CIE Lab statistics.
 func ComputeImageLab(img image.Image) LabStats {
 	bounds := img.Bounds()
-	w, h := bounds.Dx(), bounds.Dy()
+	w := bounds.Dx()
+	h := bounds.Dy()
 	if w <= 0 || h <= 0 {
 		return LabStats{}
 	}

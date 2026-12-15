@@ -26,10 +26,13 @@ func ListenLoopback(port int) (net.Listener, int, error) {
 type stdioAddr string
 
 func (a stdioAddr) Network() string { return "stdio" }
-func (a stdioAddr) String() string  { return string(a) }
+
+func (a stdioAddr) String() string { return string(a) }
 
 type readDeadliner interface{ SetReadDeadline(time.Time) error }
+
 type writeDeadliner interface{ SetWriteDeadline(time.Time) error }
+
 type stdioConn struct {
 	r                           io.ReadCloser
 	w                           io.WriteCloser
@@ -43,6 +46,7 @@ type stdioConn struct {
 func NewStdioConn(r io.ReadCloser, w io.WriteCloser, onClose func() error) net.Conn {
 	return &stdioConn{r: r, w: w, onClose: onClose}
 }
+
 func awaitDeadline[T any](dl time.Time, fn func() T) (T, bool) {
 	var zero T
 	rem := time.Until(dl)
@@ -60,6 +64,7 @@ func awaitDeadline[T any](dl time.Time, fn func() T) (T, bool) {
 		return zero, false
 	}
 }
+
 func (c *stdioConn) Read(b []byte) (int, error) {
 	c.mu.Lock()
 	dl := c.readDeadline
@@ -86,6 +91,7 @@ func (c *stdioConn) Read(b []byte) (int, error) {
 	}
 	return copy(b, out.buf), out.err
 }
+
 func (c *stdioConn) Write(b []byte) (int, error) {
 	c.mu.Lock()
 	dl := c.writeDeadline
@@ -111,6 +117,7 @@ func (c *stdioConn) Write(b []byte) (int, error) {
 	}
 	return out.n, out.err
 }
+
 func (c *stdioConn) Close() error {
 	c.closeOnce.Do(func() {
 		if c.w != nil {
@@ -131,12 +138,16 @@ func (c *stdioConn) Close() error {
 	})
 	return c.closeErr
 }
-func (c *stdioConn) LocalAddr() net.Addr  { return stdioAddr("stdio:local") }
+
+func (c *stdioConn) LocalAddr() net.Addr { return stdioAddr("stdio:local") }
+
 func (c *stdioConn) RemoteAddr() net.Addr { return stdioAddr("stdio:remote") }
+
 func (c *stdioConn) SetDeadline(t time.Time) error {
 	_ = c.SetReadDeadline(t)
 	return c.SetWriteDeadline(t)
 }
+
 func (c *stdioConn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
 	c.readDeadline = t
@@ -146,6 +157,7 @@ func (c *stdioConn) SetReadDeadline(t time.Time) error {
 	}
 	return nil
 }
+
 func (c *stdioConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
 	c.writeDeadline = t

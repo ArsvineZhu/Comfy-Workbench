@@ -156,9 +156,10 @@ def is_counted_path(rel_path: str) -> bool:
 
 
 def classify_path(rel_path: str) -> FileKind:
-    rel, w = normalize_rel_path(rel_path), f"/{normalize_rel_path(rel_path)}"
+    rel = normalize_rel_path(rel_path)
+    wrapped = f"/{rel}"
     is_t = (
-        any(t in w for t in ("/tests/", "/test/", "/e2e/"))
+        any(t in wrapped for t in ("/tests/", "/test/", "/e2e/"))
         or any(t in rel for t in (".test.", ".spec.", "test_"))
         or rel.endswith(("_test.go", "_test.py"))
     )
@@ -168,14 +169,17 @@ def classify_path(rel_path: str) -> FileKind:
 def _expand_braces(pattern: str) -> list[str]:
     if (m := re.search(r"\{([^{}]+)\}", pattern)) is None:
         return [pattern]
-    pre, suf = pattern[: m.start()], pattern[m.end() :]
+    pre = pattern[: m.start()]
+    suf = pattern[m.end() :]
     return [item for opt in m.group(1).split(",") for item in _expand_braces(f"{pre}{opt.strip()}{suf}")]
 
 
 def _compile_single_glob(pattern: str) -> re.Pattern[str]:
     if (norm := normalize_rel_path(pattern)) == "**":
         return re.compile(r"^.*$")
-    idx, length, parts = 0, len(norm), ["^"]
+    idx = 0
+    length = len(norm)
+    parts = ["^"]
     while idx < length:
         if norm.startswith("**/", idx):
             parts.append("(?:.+/)?")
@@ -251,7 +255,8 @@ def load_budget_config(config_path: Path = DEFAULT_BUDGET_PATH) -> LocBudgetConf
 
 
 def match_area(rel_path: str, kind: FileKind, areas: tuple[AreaSpec, ...]) -> str | None:
-    rel, ext = normalize_rel_path(rel_path), Path(rel_path).suffix.lower()
+    rel = normalize_rel_path(rel_path)
+    ext = Path(rel_path).suffix.lower()
     return next(
         (
             a.name
@@ -312,7 +317,8 @@ def _collect_git_ref(root: Path, ref: str) -> dict[str, int]:
     for entry in ls_res.stdout.rstrip("\0").split("\0"):
         if entry and "\t" in entry:
             meta, raw_path = entry.split("\t", 1)
-            parts, rel = meta.split(), normalize_rel_path(raw_path)
+            parts = meta.split()
+            rel = normalize_rel_path(raw_path)
             if len(parts) >= 3 and parts[1] == "blob" and parts[0] not in {"120000", "160000"} and is_counted_path(rel):
                 blobs.append((rel, parts[2]))
     if not blobs:
@@ -323,7 +329,9 @@ def _collect_git_ref(root: Path, ref: str) -> dict[str, int]:
         capture_output=True,
         check=True,
     )
-    buf, pos, counts = memoryview(cat_res.stdout), 0, dict[str, int]()
+    buf = memoryview(cat_res.stdout)
+    pos = 0
+    counts: dict[str, int] = {}
     for rel, _ in blobs:
         nl = cat_res.stdout.find(b"\n", pos)
         header = bytes(buf[pos:nl]).decode("ascii", errors="replace").split()
@@ -337,8 +345,14 @@ def _collect_git_ref(root: Path, ref: str) -> dict[str, int]:
 
 
 def evaluate_loc(file_line_counts: dict[str, int], config: LocBudgetConfig) -> LocEvaluation:
-    prod_lines = test_lines = prod_files = test_files = unassigned_lines = unassigned_files = 0
-    area_lines, area_files = {a.name: 0 for a in config.areas}, {a.name: 0 for a in config.areas}
+    prod_lines = 0
+    test_lines = 0
+    prod_files = 0
+    test_files = 0
+    unassigned_lines = 0
+    unassigned_files = 0
+    area_lines = {a.name: 0 for a in config.areas}
+    area_files = {a.name: 0 for a in config.areas}
     by_ext: dict[str, dict[str, int]] = {}
     for raw_path, lines in sorted(file_line_counts.items()):
         if not is_counted_path(rel := normalize_rel_path(raw_path)):
@@ -348,34 +362,38 @@ def evaluate_loc(file_line_counts: dict[str, int], config: LocBudgetConfig) -> L
         bucket["files"] += 1
         area_name = match_area(rel, kind, config.areas)
         if kind == "prod":
-            prod_lines, prod_files, bucket["prodLines"] = (
-                prod_lines + lines,
-                prod_files + 1,
-                bucket["prodLines"] + lines,
-            )
+            prod_lines += lines
+            prod_files += 1
+            bucket["prodLines"] += lines
             if area_name is None:
-                unassigned_lines, unassigned_files = unassigned_lines + lines, unassigned_files + 1
+                unassigned_lines += lines
+                unassigned_files += 1
         else:
-            test_lines, test_files, bucket["testLines"] = (
-                test_lines + lines,
-                test_files + 1,
-                bucket["testLines"] + lines,
-            )
+            test_lines += lines
+            test_files += 1
+            bucket["testLines"] += lines
         if area_name is not None:
-            area_lines[area_name], area_files[area_name] = area_lines[area_name] + lines, area_files[area_name] + 1
+            area_lines[area_name] += lines
+            area_files[area_name] += 1
     reports = tuple(AreaReport(a.name, a.kind, area_lines[a.name], area_files[a.name], a.limit) for a in config.areas)
-    budget_v = tuple(
+    budget_violations_list = [
         f"Area '{r.name}' ({r.kind}) exceeded budget: {r.lines} > {r.limit} (+{r.over_by} LOC across {r.files} files)"
         for r in reports
         if r.lines > r.limit
-    )
+    ]
+    if unassigned_files > 0 or unassigned_lines > 0:
+        budget_violations_list.append(
+            f"Unassigned Prod must be 0, found {unassigned_lines} LOC across {unassigned_files} files"
+        )
+    budget_v = tuple(budget_violations_list)
     ratio: float | None = (test_lines / prod_lines) if prod_lines > 0 else None
     final_v: list[str] = []
     if not (config.final_prod_min <= prod_lines <= config.final_prod_max):
         final_v.append(f"Final production LOC {prod_lines} outside [{config.final_prod_min}, {config.final_prod_max}]")
     if ratio is None or not (config.final_test_ratio_min <= ratio <= config.final_test_ratio_max):
         desc = "undefined" if ratio is None else f"{ratio:.4f} ({test_lines}/{prod_lines})"
-        lo, hi = config.final_test_ratio_min, config.final_test_ratio_max
+        lo = config.final_test_ratio_min
+        hi = config.final_test_ratio_max
         final_v.append(f"Final test/prod ratio {desc} outside [{lo:.2f}, {hi:.2f}]")
     return LocEvaluation(
         prod_lines,
@@ -398,7 +416,7 @@ def _format_report(ev: LocEvaluation, violations: tuple[str, ...]) -> str:
         f"Production LOC : {ev.prod_lines:,} ({ev.prod_files} files)",
         f"Test LOC       : {ev.test_lines:,} ({ev.test_files} files, ratio={ratio_txt})",
     ]
-    if ev.unassigned_prod_lines > 0:
+    if ev.unassigned_prod_lines > 0 or ev.unassigned_prod_files > 0:
         lines.append(f"Unassigned Prod: {ev.unassigned_prod_lines:,} ({ev.unassigned_prod_files} files)")
     lines.extend(["", f"{'Area':<22} {'Kind':<6} {'LOC':>9} {'Limit':>9} {'Delta':>9} {'Status':<6}"])
     for a in ev.areas:

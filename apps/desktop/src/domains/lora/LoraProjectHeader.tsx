@@ -1,390 +1,585 @@
 import { useState } from "react";
+import {
+  ChevronRight,
+  Filter,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from "lucide-react";
 import type {
-  LoraCreateProjectInput,
   LoraProjectConfig,
   LoraProjectDetail,
-  LoraProjectSummary,
-  LoraUpdateConfigInput,
   ModelSpec,
   TrainingPlanView,
 } from "@comfy-workbench/protocol";
-import { Plus, Save, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { useI18n } from "../../infra/i18n";
-import { Badge, Button, Card, ConfirmDialog, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Disclosure, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui";
-import { type LoraPredictionKind, type LoraPresetKind, defaultProjectConfig, isVPredModelName, resolveVPredFlags, splitCaptionTags, tx } from "./loraTypes";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  SegmentedControl,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../ui";
+import {
+  computeGroupBalance,
+  defaultProjectConfig,
+  isVPredModelName,
+  resolveVPredFlags,
+  splitCaptionTags,
+  type LoraPredictionKind,
+  type LoraPresetKind,
+} from "./loraTypes";
 
-interface LoraProjectHeaderProps {
-  readonly detail: LoraProjectDetail | undefined;
+export interface LoraProjectHeaderProps {
+  readonly detail: LoraProjectDetail | null;
   readonly baseModels: readonly ModelSpec[];
-  readonly plan: TrainingPlanView | null;
+  readonly latestPlan: TrainingPlanView | null;
   readonly createOpen: boolean;
+  readonly deleteOpen: boolean;
   readonly busy: boolean;
   readonly onCreateOpenChange: (open: boolean) => void;
-  readonly onCreateProject: (input: LoraCreateProjectInput) => Promise<void>;
-  readonly onUpdateConfig: (input: LoraUpdateConfigInput) => Promise<void>;
-  readonly onDeleteProject: (projectName: string) => Promise<void>;
+  readonly onDeleteOpenChange: (open: boolean) => void;
+  readonly onCreateProject: (input: {
+    name: string;
+    preset: LoraPresetKind;
+    baseModel: string;
+    predictionType: LoraPredictionKind;
+    triggerWord: string;
+  }) => Promise<void>;
+  readonly onUpdateConfig: (
+    config: LoraProjectConfig,
+    triggerWord?: string,
+    baseModel?: string,
+    predictionType?: string,
+  ) => Promise<void>;
+  readonly onDeleteProject: (name: string) => Promise<void>;
 }
 
-interface CreateProjectFormDraft {
-  readonly name: string;
-  readonly preset: LoraPresetKind;
-  readonly baseModel: string;
-  readonly predType: LoraPredictionKind;
-  readonly trigger: string;
-}
-
-interface ProjectConfigFormDraft {
-  readonly revisionKey: string;
-  readonly preset: LoraPresetKind;
-  readonly baseModel: string;
-  readonly predType: LoraPredictionKind;
-  readonly trigger: string;
-  readonly targetSteps: string;
-  readonly batch: string;
-  readonly dim: string;
-  readonly alpha: string;
-  readonly convDim: string;
-  readonly convAlpha: string;
-  readonly unetLr: string;
-  readonly blacklist: string;
-  readonly keepTags: string;
-}
-
-function buildProjectConfigDraft(
-  revisionKey: string,
-  summary: LoraProjectSummary,
-  config: LoraProjectConfig,
-): ProjectConfigFormDraft {
-  return {
-    revisionKey,
-    preset: summary.preset === "lora" ? "lora" : "locon",
-    baseModel: summary.baseModel,
-    predType: summary.predictionType === "vpred" ? "vpred" : "eps",
-    trigger: summary.triggerWord,
-    targetSteps: String(config.targetSteps),
-    batch: String(config.effectiveBatch),
-    dim: String(config.networkDim ?? 32),
-    alpha: String(config.networkAlpha ?? 16),
-    convDim: String(config.convDim ?? 16),
-    convAlpha: String(config.convAlpha ?? 8),
-    unetLr: String(config.unetLr ?? (summary.preset === "locon" ? 0.0002 : 0.0001)),
-    blacklist: (config.extraBlacklist ?? []).join(", "),
-    keepTags: (config.keepTags ?? []).join(", "),
-  };
-}
+const LR_PRESETS = [
+  { label: "1e-4", value: "0.0001", num: 0.0001 },
+  { label: "2e-4", value: "0.0002", num: 0.0002 },
+] as const;
 
 export function LoraProjectHeader({
   detail,
   baseModels,
-  plan,
+  latestPlan,
   createOpen,
+  deleteOpen,
   busy,
   onCreateOpenChange,
+  onDeleteOpenChange,
   onCreateProject,
   onUpdateConfig,
   onDeleteProject,
-}: LoraProjectHeaderProps): React.JSX.Element {
-  const { locale, t } = useI18n();
-
-  const fallbackModel = baseModels[0]?.saveAs ?? "NoobAI-XL-vpred-v1.0.safetensors";
-  const [createForm, setCreateForm] = useState<CreateProjectFormDraft>(() => ({
+}: LoraProjectHeaderProps) {
+  const { t } = useI18n();
+  const [capacityOpen, setCapacityOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [createForm, setCreateForm] = useState<{
+    name: string;
+    preset: LoraPresetKind;
+    baseModel: string;
+    predictionType: LoraPredictionKind;
+    triggerWord: string;
+  }>({
     name: "",
     preset: "locon",
-    baseModel: fallbackModel,
-    predType: isVPredModelName(fallbackModel) ? "vpred" : "eps",
-    trigger: "",
-  }));
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+    baseModel: "NoobAI-XL-vpred-v1.0.safetensors",
+    predictionType: "vpred",
+    triggerWord: "",
+  });
 
-  const summary = detail?.summary;
-  const config = detail?.config;
-  const revisionKey = summary && config ? `${summary.name}:${summary.revision}:${summary.updatedAt}` : "";
-  const [editedConfig, setEditedConfig] = useState<ProjectConfigFormDraft | null>(null);
+  const activePreset: LoraPresetKind = detail?.summary.preset === "lora" ? "lora" : "locon";
+  const fallback = defaultProjectConfig(activePreset);
 
-  const activeDraft =
-    summary && config
-      ? editedConfig?.revisionKey === revisionKey
-        ? editedConfig
-        : buildProjectConfigDraft(revisionKey, summary, config)
-      : null;
+  const [cfgOverrides, setCfgOverrides] = useState<{
+    triggerWord?: string;
+    targetSteps?: string;
+    effectiveBatch?: string;
+    networkDim?: string;
+    networkAlpha?: string;
+    convDim?: string;
+    convAlpha?: string;
+    unetLr?: string;
+    blacklistText?: string;
+    keepTagsText?: string;
+  }>({});
 
-  const patchConfig = (patch: Partial<Omit<ProjectConfigFormDraft, "revisionKey">>) => {
-    if (!activeDraft) return;
-    setEditedConfig({ ...activeDraft, ...patch });
+  const cfgDraft = {
+    triggerWord: cfgOverrides.triggerWord ?? detail?.summary.triggerWord ?? "",
+    targetSteps:
+      cfgOverrides.targetSteps ??
+      String(detail?.config.targetSteps ?? fallback.targetSteps ?? 1800),
+    effectiveBatch:
+      cfgOverrides.effectiveBatch ??
+      String(detail?.config.effectiveBatch ?? fallback.effectiveBatch ?? 4),
+    networkDim:
+      cfgOverrides.networkDim ?? String(detail?.config.networkDim ?? fallback.networkDim ?? 32),
+    networkAlpha:
+      cfgOverrides.networkAlpha ??
+      String(detail?.config.networkAlpha ?? fallback.networkAlpha ?? 16),
+    convDim: cfgOverrides.convDim ?? String(detail?.config.convDim ?? fallback.convDim ?? 16),
+    convAlpha:
+      cfgOverrides.convAlpha ?? String(detail?.config.convAlpha ?? fallback.convAlpha ?? 8),
+    unetLr: cfgOverrides.unetLr ?? String(detail?.config.unetLr ?? fallback.unetLr ?? 0.0002),
+    blacklistText: cfgOverrides.blacklistText ?? (detail?.config.extraBlacklist ?? []).join(", "),
+    keepTagsText: cfgOverrides.keepTagsText ?? (detail?.config.keepTags ?? []).join(", "),
   };
 
-  const vpredFlags = resolveVPredFlags(activeDraft?.predType ?? "eps", plan);
+  const vpredFlags = detail ? resolveVPredFlags(detail.summary.predictionType, latestPlan) : null;
+  const targetStepsNum = Math.max(100, Number.parseInt(cfgDraft.targetSteps, 10) || 1800);
+  const balanceSegments = detail ? computeGroupBalance(detail.items, targetStepsNum) : [];
 
   const handleSaveConfig = async () => {
-    if (!summary || !config || !activeDraft) return;
-    await onUpdateConfig({
-      projectName: summary.name,
-      preset: activeDraft.preset,
-      baseModel: activeDraft.baseModel,
-      predictionType: activeDraft.predType,
-      triggerWord: activeDraft.trigger.trim(),
-      config: {
-        ...config,
-        targetSteps: Math.max(100, Number.parseInt(activeDraft.targetSteps, 10) || 1800),
-        effectiveBatch: Math.max(1, Number.parseInt(activeDraft.batch, 10) || 4),
-        networkDim: Math.max(4, Number.parseInt(activeDraft.dim, 10) || 32),
-        networkAlpha: Math.max(1, Number.parseInt(activeDraft.alpha, 10) || 16),
-        ...(activeDraft.preset === "locon"
-          ? {
-              convDim: Math.max(1, Number.parseInt(activeDraft.convDim, 10) || 16),
-              convAlpha: Math.max(1, Number.parseInt(activeDraft.convAlpha, 10) || 8),
-            }
-          : {}),
-        unetLr: Number.parseFloat(activeDraft.unetLr) || 0.0001,
-        extraBlacklist: splitCaptionTags(activeDraft.blacklist),
-        keepTags: splitCaptionTags(activeDraft.keepTags),
-      },
-    });
+    if (!detail) return;
+    const nextConfig: LoraProjectConfig = {
+      ...detail.config,
+      targetSteps: targetStepsNum,
+      effectiveBatch: Math.max(1, Number.parseInt(cfgDraft.effectiveBatch, 10) || 4),
+      networkDim: Math.max(4, Number.parseInt(cfgDraft.networkDim, 10) || 32),
+      networkAlpha: Math.max(1, Number.parseInt(cfgDraft.networkAlpha, 10) || 16),
+      ...(activePreset === "locon"
+        ? {
+            convDim: Math.max(1, Number.parseInt(cfgDraft.convDim, 10) || 16),
+            convAlpha: Math.max(1, Number.parseInt(cfgDraft.convAlpha, 10) || 8),
+          }
+        : {}),
+      unetLr: Math.max(1e-6, Number.parseFloat(cfgDraft.unetLr) || 0.0002),
+      extraBlacklist: splitCaptionTags(cfgDraft.blacklistText),
+      keepTags: splitCaptionTags(cfgDraft.keepTagsText),
+    };
+    await onUpdateConfig(nextConfig, cfgDraft.triggerWord.trim());
+    setCfgOverrides({});
   };
 
-  const handleCreateSubmit = async () => {
-    if (!createForm.name.trim()) return;
+  const handleResetCapacity = async () => {
+    if (!detail) return;
+    const def = defaultProjectConfig(activePreset);
+    await onUpdateConfig(
+      {
+        ...detail.config,
+        networkDim: def.networkDim,
+        networkAlpha: def.networkAlpha,
+        convDim: def.convDim,
+        convAlpha: def.convAlpha,
+        unetLr: def.unetLr,
+      },
+      cfgDraft.triggerWord.trim(),
+    );
+    setCfgOverrides({});
+  };
+
+  const handleSubmitCreate = async () => {
+    const trimmed = createForm.name.trim();
+    if (!trimmed) return;
     await onCreateProject({
-      name: createForm.name.trim(),
-      preset: createForm.preset,
-      baseModel: createForm.baseModel,
-      predictionType: createForm.predType,
-      triggerWord: createForm.trigger.trim(),
-      config: defaultProjectConfig(createForm.preset),
+      ...createForm,
+      name: trimmed,
+      baseModel: createForm.baseModel.trim() || "NoobAI-XL-vpred-v1.0.safetensors",
+      triggerWord: createForm.triggerWord.trim(),
     });
-    setCreateForm((prev) => ({ ...prev, name: "", trigger: "" }));
+    setCreateForm((prev) => ({ ...prev, name: "", triggerWord: "" }));
     onCreateOpenChange(false);
   };
 
-  const modelChoices =
-    baseModels.length > 0
-      ? baseModels.map((m) => m.saveAs)
-      : [
-          "NoobAI-XL-vpred-v1.0.safetensors",
-          "waiIllustriousSDXL_v170.safetensors",
-          "NoobAI-XL-eps-v1.1.safetensors",
-        ];
+  const blacklistTags = splitCaptionTags(cfgDraft.blacklistText);
+  const keepTags = splitCaptionTags(cfgDraft.keepTagsText);
 
   return (
-    <>
-      {summary && config && activeDraft ? (
-        <Card className="p-3.5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <SlidersHorizontal className="h-4 w-4 text-[var(--fg-secondary)]" />
-              <strong className="text-xs">{summary.name}</strong>
-              <Badge variant="blue">{activeDraft.preset.toUpperCase()}</Badge>
-              <Badge variant={activeDraft.predType === "vpred" ? "amber" : "outline"}>
-                {activeDraft.predType === "vpred" ? "V-Pred" : "EPS"}
-              </Badge>
-              {summary.triggerWord ? (
-                <Badge variant="green">trigger: {summary.triggerWord}</Badge>
-              ) : null}
-              <span className="font-mono text-[11px] text-[var(--fg-muted)]">
-                {summary.baseModel}
-              </span>
+    <div className="space-y-3">
+      {detail && vpredFlags?.active ? (
+        <div className="lora-vpred-strip" data-testid="noobai-vpred-indicators">
+          <ShieldCheck className="h-4 w-4 text-[var(--geist-blue)]" />
+          <span className="font-semibold">NoobAI-XL V-Pred 1.0</span>
+          <Badge variant={vpredFlags.vParameterization ? "blue" : "outline"}>
+            vParameterization: {vpredFlags.vParameterization ? "ON" : "OFF"}
+          </Badge>
+          <Badge variant={vpredFlags.zeroTerminalSnr ? "blue" : "outline"}>
+            zeroTerminalSnr: {vpredFlags.zeroTerminalSnr ? "ON" : "OFF"}
+          </Badge>
+          <Badge variant={vpredFlags.scaleVPredLossLikeNoisePred ? "blue" : "outline"}>
+            scaleVPredLossLikeNoisePred: {vpredFlags.scaleVPredLossLikeNoisePred ? "ON" : "OFF"}
+          </Badge>
+          <span className="ml-auto font-mono text-[11px] text-[var(--fg-secondary)]">
+            {detail.summary.baseModel}
+          </span>
+        </div>
+      ) : null}
+
+      {detail ? (
+        <div className="lora-balance-card">
+          <div className="space-y-2.5 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">{t("lora.balanceTitle")}</span>
+                <Badge variant="outline">
+                  {t("lora.config.targetSteps")}: {targetStepsNum}
+                </Badge>
+                {detail.summary.triggerWord ? (
+                  <Badge variant="blue">{detail.summary.triggerWord}</Badge>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant={filterOpen ? "secondary" : "outline"}
+                  onClick={() => setFilterOpen((prev) => !prev)}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  <span>{t("lora.filter.title")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t("common.delete")}
+                  className="text-[var(--geist-red)]"
+                  onClick={() => onDeleteOpenChange(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => onCreateOpenChange(true)}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t("lora.newProject")}</span>
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                aria-label={`Delete project ${summary.name}`}
-                onClick={() => setConfirmDeleteOpen(true)}
-              >
-                <Trash2 className="h-3.5 w-3.5 text-[var(--geist-red)]" />
-              </Button>
-            </div>
-          </div>
-          {vpredFlags.active ? (
-            <div className="lora-vpred-strip" data-testid="noobai-vpred-indicators">
-              <Sparkles className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
-              <strong className="text-xs">NoobAI-XL V-Pred 1.0</strong>
-              <Badge variant={vpredFlags.vParameterization ? "blue" : "outline"}>
-                vParameterization: {vpredFlags.vParameterization ? "ON" : "OFF"}
-              </Badge>
-              <Badge variant={vpredFlags.zeroTerminalSnr ? "green" : "outline"}>
-                zeroTerminalSnr: {vpredFlags.zeroTerminalSnr ? "ON" : "OFF"}
-              </Badge>
-              <Badge variant={vpredFlags.scaleVPredLossLikeNoisePred ? "amber" : "outline"}>
-                scaleVPredLossLikeNoisePred: {vpredFlags.scaleVPredLossLikeNoisePred ? "ON" : "OFF"}
-              </Badge>
-            </div>
-          ) : null}
-          <Disclosure
-            defaultOpen={false}
-            title={tx(locale, "训练结构、网络容量与标签过滤配置", "Architecture, Network Capacity & Tag Filter Config")}
-          >
-            <div className="space-y-3 pt-1 text-xs">
-              <div className="grid gap-2.5 sm:grid-cols-4">
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">{t("lora.config.structure")}</span>
-                  <Select
-                    value={activeDraft.preset}
-                    onValueChange={(v) => patchConfig({ preset: v as LoraPresetKind })}
-                  >
-                    <SelectTrigger aria-label={t("lora.config.structure")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="locon">LoCon (LyCORIS Conv)</SelectItem>
-                      <SelectItem value="lora">Standard LoRA</SelectItem>
-                    </SelectContent>
-                  </Select>
+
+            {balanceSegments.length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="lora-balance-bar">
+                  {balanceSegments.map((seg) => (
+                    <div
+                      key={seg.folder}
+                      className="lora-balance-bar__seg"
+                      style={{ width: `${Math.max(4, seg.sharePct)}%`, backgroundColor: seg.color }}
+                    />
+                  ))}
                 </div>
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">{t("lora.config.predType")}</span>
-                  <Select
-                    value={activeDraft.predType}
-                    onValueChange={(v) => patchConfig({ predType: v as LoraPredictionKind })}
-                  >
-                    <SelectTrigger aria-label={t("lora.config.predType")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="eps">EPS (SDXL / WAI)</SelectItem>
-                      <SelectItem value="vpred">V-Pred (NoobAI-XL V-Pred 1.0)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">{t("lora.config.baseModel")}</span>
-                  <Select
-                    value={activeDraft.baseModel}
-                    onValueChange={(val) =>
-                      patchConfig({
-                        baseModel: val,
-                        predType: isVPredModelName(val) ? "vpred" : "eps",
-                      })
-                    }
-                  >
-                    <SelectTrigger aria-label={t("lora.config.baseModel")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {Array.from(new Set([activeDraft.baseModel, ...modelChoices]))
-                        .filter(Boolean)
-                        .map((m) => (
-                          <SelectItem key={m} value={m}>
-                            {m}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">Trigger Word</span>
-                  <Input
-                    value={activeDraft.trigger}
-                    onChange={(e) => patchConfig({ trigger: e.currentTarget.value })}
-                    aria-label="Trigger word"
-                  />
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  {balanceSegments.map((seg) => (
+                    <span
+                      key={seg.folder}
+                      className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5"
+                    >
+                      <span
+                        className="inline-block h-2 w-2 rounded-full"
+                        style={{ backgroundColor: seg.color }}
+                      />
+                      <span className="font-mono font-medium">{seg.folder}</span>
+                      <span className="text-[var(--fg-muted)]">
+                        {seg.activeCount} ·{" "}
+                        {t("lora.balanceSteps", {
+                          steps: seg.estimatedSteps,
+                          pct: seg.sharePct,
+                        })}
+                      </span>
+                    </span>
+                  ))}
                 </div>
               </div>
-              <div className="grid gap-2.5 sm:grid-cols-6">
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">{t("lora.config.targetSteps")}</span>
-                  <Input
-                    type="number"
-                    value={activeDraft.targetSteps}
-                    onChange={(e) => patchConfig({ targetSteps: e.currentTarget.value })}
-                    aria-label="Target steps"
-                    className="font-mono"
-                  />
+            ) : (
+              <p className="text-xs text-[var(--fg-muted)]">{t("lora.samples.hint")}</p>
+            )}
+          </div>
+
+          <div className="lora-capacity">
+            <button
+              type="button"
+              className="lora-capacity__trigger"
+              onClick={() => setCapacityOpen((prev) => !prev)}
+            >
+              <div className="lora-capacity__header">
+                <span className="lora-capacity__title-group">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
+                  <span className="lora-capacity__title">{t("lora.capacity.title")}</span>
+                </span>
+                <ChevronRight
+                  className={`lora-capacity__chevron ${
+                    capacityOpen ? "lora-capacity__chevron--open" : ""
+                  }`}
+                />
+              </div>
+
+              {!capacityOpen ? (
+                <div
+                  className={`lora-capacity__strip ${
+                    activePreset !== "locon" ? "lora-capacity__strip--two" : ""
+                  }`}
+                >
+                  <div className="lora-capacity__cell">
+                    <span className="lora-capacity__cell-label">
+                      {t("lora.capacity.mainNetwork")}
+                    </span>
+                    <span className="lora-capacity__cell-value font-mono">
+                      {cfgDraft.networkDim} / {cfgDraft.networkAlpha}
+                    </span>
+                  </div>
+                  {activePreset === "locon" ? (
+                    <div className="lora-capacity__cell">
+                      <span className="lora-capacity__cell-label">
+                        {t("lora.capacity.convLayer")}
+                      </span>
+                      <span className="lora-capacity__cell-value font-mono">
+                        {cfgDraft.convDim} / {cfgDraft.convAlpha}
+                      </span>
+                    </div>
+                  ) : null}
+                  <div className="lora-capacity__cell">
+                    <span className="lora-capacity__cell-label">{t("lora.capacity.unetLr")}</span>
+                    <span className="lora-capacity__cell-value font-mono">{cfgDraft.unetLr}</span>
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">Effective Batch</span>
-                  <Input
-                    type="number"
-                    value={activeDraft.batch}
-                    onChange={(e) => patchConfig({ batch: e.currentTarget.value })}
-                    aria-label="Effective batch"
-                    className="font-mono"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">Dim / Alpha</span>
-                  <div className="flex gap-1">
+              ) : null}
+            </button>
+
+            {capacityOpen ? (
+              <div className="lora-capacity__body text-xs">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <span className="text-[var(--fg-secondary)]">{t("lora.create.trigger")}</span>
                     <Input
-                      type="number"
-                      value={activeDraft.dim}
-                      onChange={(e) => patchConfig({ dim: e.currentTarget.value })}
-                      aria-label="Network dim"
-                      className="font-mono"
+                      value={cfgDraft.triggerWord}
+                      onChange={(e) => {
+                        const triggerWord = e.currentTarget.value;
+                        setCfgOverrides((prev) => ({ ...prev, triggerWord }));
+                      }}
+                      aria-label={t("lora.create.trigger")}
                     />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[var(--fg-secondary)]">
+                      {t("lora.config.targetSteps")}
+                    </span>
                     <Input
                       type="number"
-                      value={activeDraft.alpha}
-                      onChange={(e) => patchConfig({ alpha: e.currentTarget.value })}
-                      aria-label="Network alpha"
-                      className="font-mono"
+                      value={cfgDraft.targetSteps}
+                      onChange={(e) => {
+                        const targetSteps = e.currentTarget.value;
+                        setCfgOverrides((prev) => ({ ...prev, targetSteps }));
+                      }}
+                      aria-label={t("lora.config.targetSteps")}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[var(--fg-secondary)]">{t("lora.balanceBatch")}</span>
+                    <Input
+                      type="number"
+                      value={cfgDraft.effectiveBatch}
+                      onChange={(e) => {
+                        const effectiveBatch = e.currentTarget.value;
+                        setCfgOverrides((prev) => ({ ...prev, effectiveBatch }));
+                      }}
+                      aria-label={t("lora.balanceBatch")}
                     />
                   </div>
                 </div>
-                {activeDraft.preset === "locon" ? (
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <div className="space-y-1">
-                    <span className="text-[var(--fg-secondary)]">Conv Dim / Alpha</span>
-                    <div className="flex gap-1">
+                    <span className="text-[var(--fg-secondary)]">
+                      {t("lora.capacity.mainNetwork")}
+                    </span>
+                    <div className="lora-capacity__pair">
                       <Input
                         type="number"
-                        value={activeDraft.convDim}
-                        onChange={(e) => patchConfig({ convDim: e.currentTarget.value })}
-                        aria-label="Conv dim"
-                        className="font-mono"
+                        value={cfgDraft.networkDim}
+                        onChange={(e) => {
+                          const networkDim = e.currentTarget.value;
+                          setCfgOverrides((prev) => ({ ...prev, networkDim }));
+                        }}
+                        aria-label={t("lora.capDimAria")}
                       />
+                      <span>/</span>
                       <Input
                         type="number"
-                        value={activeDraft.convAlpha}
-                        onChange={(e) => patchConfig({ convAlpha: e.currentTarget.value })}
-                        aria-label="Conv alpha"
-                        className="font-mono"
+                        value={cfgDraft.networkAlpha}
+                        onChange={(e) => {
+                          const networkAlpha = e.currentTarget.value;
+                          setCfgOverrides((prev) => ({ ...prev, networkAlpha }));
+                        }}
+                        aria-label={t("lora.capAlphaAria")}
                       />
                     </div>
                   </div>
-                ) : null}
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">{t("lora.capacity.unetLr")}</span>
+
+                  {activePreset === "locon" ? (
+                    <div className="space-y-1">
+                      <span className="text-[var(--fg-secondary)]">
+                        {t("lora.capacity.convLayer")}
+                      </span>
+                      <div className="lora-capacity__pair">
+                        <Input
+                          type="number"
+                          value={cfgDraft.convDim}
+                          onChange={(e) => {
+                            const convDim = e.currentTarget.value;
+                            setCfgOverrides((prev) => ({ ...prev, convDim }));
+                          }}
+                          aria-label={t("lora.capConvDimAria")}
+                        />
+                        <span>/</span>
+                        <Input
+                          type="number"
+                          value={cfgDraft.convAlpha}
+                          onChange={(e) => {
+                            const convAlpha = e.currentTarget.value;
+                            setCfgOverrides((prev) => ({ ...prev, convAlpha }));
+                          }}
+                          aria-label={t("lora.capConvAlphaAria")}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1">
+                    <span className="text-[var(--fg-secondary)]">{t("lora.capacity.unetLr")}</span>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        value={cfgDraft.unetLr}
+                        onChange={(e) => {
+                          const unetLr = e.currentTarget.value;
+                          setCfgOverrides((prev) => ({ ...prev, unetLr }));
+                        }}
+                        aria-label={t("lora.capacity.unetLr")}
+                      />
+                      {LR_PRESETS.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          data-active={
+                            Math.abs((Number.parseFloat(cfgDraft.unetLr) || 0) - p.num) < 1e-8
+                          }
+                          className="lora-capacity__preset font-mono"
+                          onClick={() => setCfgOverrides((prev) => ({ ...prev, unetLr: p.value }))}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void handleResetCapacity()}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>{t("lora.capacity.reset")}</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => void handleSaveConfig()}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{t("lora.capacity.save")}</span>
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {filterOpen ? (
+            <div className="space-y-2.5 border-t border-[var(--border-hairline)] p-3 text-xs">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="lora-tag-settings__section">
+                  <span className="font-medium text-[var(--fg-secondary)]">
+                    {t("lora.filter.blacklistTitle")}
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {blacklistTags.length === 0 ? (
+                      <span className="text-[11px] text-[var(--fg-muted)]">
+                        {t("lora.filter.blacklistEmpty")}
+                      </span>
+                    ) : (
+                      blacklistTags.map((tg) => (
+                        <span key={tg} className="lora-tag-settings__tag font-mono">
+                          <span>{tg}</span>
+                          <button
+                            type="button"
+                            aria-label={t("common.delete")}
+                            onClick={() =>
+                              setCfgOverrides((prev) => ({
+                                ...prev,
+                                blacklistText: blacklistTags.filter((x) => x !== tg).join(", "),
+                              }))
+                            }
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))
+                    )}
+                  </div>
                   <Input
-                    value={activeDraft.unetLr}
-                    onChange={(e) => patchConfig({ unetLr: e.currentTarget.value })}
-                    aria-label="UNet learning rate"
-                    className="font-mono"
+                    value={cfgDraft.blacklistText}
+                    onChange={(e) => {
+                      const blacklistText = e.currentTarget.value;
+                      setCfgOverrides((prev) => ({ ...prev, blacklistText }));
+                    }}
+                    placeholder={t("lora.filter.blacklistPlaceholder")}
+                    aria-label={t("lora.filter.blacklistTitle")}
+                  />
+                </div>
+
+                <div className="lora-tag-settings__section">
+                  <span className="font-medium text-[var(--fg-secondary)]">
+                    {t("lora.filter.keepTitle")}
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {keepTags.length === 0 ? (
+                      <span className="text-[11px] text-[var(--fg-muted)]">
+                        {t("lora.filter.keepEmpty")}
+                      </span>
+                    ) : (
+                      keepTags.map((tg) => (
+                        <span
+                          key={tg}
+                          className="lora-tag-settings__tag lora-tag-settings__tag--keep font-mono"
+                        >
+                          <span>{tg}</span>
+                          <button
+                            type="button"
+                            aria-label={t("common.delete")}
+                            onClick={() =>
+                              setCfgOverrides((prev) => ({
+                                ...prev,
+                                keepTagsText: keepTags.filter((x) => x !== tg).join(", "),
+                              }))
+                            }
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))
+                    )}
+                  </div>
+                  <Input
+                    value={cfgDraft.keepTagsText}
+                    onChange={(e) => {
+                      const keepTagsText = e.currentTarget.value;
+                      setCfgOverrides((prev) => ({ ...prev, keepTagsText }));
+                    }}
+                    placeholder={t("lora.filter.keepPlaceholder")}
+                    aria-label={t("lora.filter.keepTitle")}
                   />
                 </div>
               </div>
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">
-                    {tx(locale, "额外黑名单标签 (自动剔除)", "Extra Blacklist Tags")}
-                  </span>
-                  <Input
-                    value={activeDraft.blacklist}
-                    onChange={(e) => patchConfig({ blacklist: e.currentTarget.value })}
-                    placeholder="watermark, username, text"
-                    aria-label="Extra blacklist tags"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="text-[var(--fg-secondary)]">
-                    {tx(locale, "前置锁定标签 (Keep Tags)", "Pinned Keep Tags")}
-                  </span>
-                  <Input
-                    value={activeDraft.keepTags}
-                    onChange={(e) => patchConfig({ keepTags: e.currentTarget.value })}
-                    placeholder="1girl, solo"
-                    aria-label="Keep tags"
-                  />
-                </div>
-              </div>
+
               <div className="flex justify-end">
                 <Button
                   size="sm"
@@ -393,126 +588,146 @@ export function LoraProjectHeader({
                   onClick={() => void handleSaveConfig()}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  <span>{t("lora.capacity.save")}</span>
+                  <span>{t("lora.filter.saveRules")}</span>
                 </Button>
               </div>
             </div>
-          </Disclosure>
-        </Card>
+          ) : null}
+        </div>
       ) : null}
+
       <Dialog open={createOpen} onOpenChange={onCreateOpenChange}>
-        <DialogContent className="max-w-md space-y-3">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("lora.create.title")}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-2.5 text-xs">
-            <div className="block space-y-1">
+          <div className="space-y-3 text-xs">
+            <div className="space-y-1">
               <span className="text-[var(--fg-secondary)]">{t("lora.create.name")}</span>
               <Input
                 value={createForm.name}
-                onChange={(e) => setCreateForm((prev) => ({ ...prev, name: e.currentTarget.value }))}
-                placeholder="style_noobai_locon"
+                onChange={(e) => {
+                  const name = e.currentTarget.value;
+                  setCreateForm((prev) => ({ ...prev, name }));
+                }}
+                placeholder={t("lora.create.namePlaceholder")}
                 aria-label={t("lora.create.name")}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+
+            <div className="grid grid-cols-2 gap-2.5">
               <div className="space-y-1">
                 <span className="text-[var(--fg-secondary)]">{t("lora.create.preset")}</span>
-                <Select
+                <SegmentedControl<LoraPresetKind>
+                  size="sm"
                   value={createForm.preset}
-                  onValueChange={(v) => setCreateForm((prev) => ({ ...prev, preset: v as LoraPresetKind }))}
-                >
-                  <SelectTrigger aria-label="New project preset">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="locon">LoCon</SelectItem>
-                    <SelectItem value="lora">LoRA</SelectItem>
-                  </SelectContent>
-                </Select>
+                  onValueChange={(preset) => setCreateForm((prev) => ({ ...prev, preset }))}
+                  aria-label={t("lora.create.preset")}
+                  options={[
+                    { value: "locon", label: t("lora.create.presetLocon") },
+                    { value: "lora", label: t("lora.create.presetLora") },
+                  ]}
+                />
               </div>
+
               <div className="space-y-1">
-                <span className="text-[var(--fg-secondary)]">{t("lora.config.predType")}</span>
+                <span className="text-[var(--fg-secondary)]">{t("lora.create.predType")}</span>
+                <SegmentedControl<LoraPredictionKind>
+                  size="sm"
+                  value={createForm.predictionType}
+                  onValueChange={(predictionType) =>
+                    setCreateForm((prev) => ({ ...prev, predictionType }))
+                  }
+                  aria-label={t("lora.create.predType")}
+                  options={[
+                    { value: "vpred", label: t("lora.create.predVpred") },
+                    { value: "eps", label: t("lora.create.predEps") },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-[var(--fg-secondary)]">{t("lora.create.baseModel")}</span>
+              {baseModels.length > 0 ? (
                 <Select
-                  value={createForm.predType}
-                  onValueChange={(v) => setCreateForm((prev) => ({ ...prev, predType: v as LoraPredictionKind }))}
+                  value={createForm.baseModel}
+                  onValueChange={(baseModel) =>
+                    setCreateForm((prev) => ({
+                      ...prev,
+                      baseModel,
+                      predictionType: isVPredModelName(baseModel) ? "vpred" : prev.predictionType,
+                    }))
+                  }
                 >
-                  <SelectTrigger aria-label="New project prediction type">
+                  <SelectTrigger aria-label={t("lora.create.baseModel")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="eps">EPS</SelectItem>
-                    <SelectItem value="vpred">V-Pred (NoobAI-XL V-Pred 1.0)</SelectItem>
+                    {baseModels.map((bm) => (
+                      <SelectItem key={bm.saveAs} value={bm.saveAs}>
+                        {bm.saveAs}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
-              </div>
+              ) : (
+                <Input
+                  value={createForm.baseModel}
+                  onChange={(e) => {
+                    const baseModel = e.currentTarget.value;
+                    setCreateForm((prev) => ({
+                      ...prev,
+                      baseModel,
+                      predictionType: isVPredModelName(baseModel) ? "vpred" : prev.predictionType,
+                    }));
+                  }}
+                  aria-label={t("lora.create.baseModel")}
+                />
+              )}
             </div>
-            <div className="block space-y-1">
-              <span className="text-[var(--fg-secondary)]">{t("lora.config.baseModel")}</span>
-              <Select
-                value={createForm.baseModel}
-                onValueChange={(val) =>
-                  setCreateForm((prev) => ({
-                    ...prev,
-                    baseModel: val,
-                    predType: isVPredModelName(val) ? "vpred" : "eps",
-                  }))
-                }
-              >
-                <SelectTrigger aria-label="New project base model">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {modelChoices.map((m) => (
-                    <SelectItem key={m} value={m}>
-                      {m}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="block space-y-1">
-              <span className="text-[var(--fg-secondary)]">Trigger Word</span>
+
+            <div className="space-y-1">
+              <span className="text-[var(--fg-secondary)]">{t("lora.create.trigger")}</span>
               <Input
-                value={createForm.trigger}
-                onChange={(e) => setCreateForm((prev) => ({ ...prev, trigger: e.currentTarget.value }))}
-                placeholder="arsvine_style"
-                aria-label="New project trigger word"
+                value={createForm.triggerWord}
+                onChange={(e) => {
+                  const triggerWord = e.currentTarget.value;
+                  setCreateForm((prev) => ({ ...prev, triggerWord }));
+                }}
+                placeholder={t("lora.create.triggerPlaceholder")}
+                aria-label={t("lora.create.trigger")}
               />
             </div>
           </div>
-          <DialogFooter className="flex justify-end gap-2">
-            <Button size="sm" variant="outline" onClick={() => onCreateOpenChange(false)}>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => onCreateOpenChange(false)}>
               {t("common.cancel")}
             </Button>
             <Button
-              size="sm"
               variant="primary"
               disabled={busy || !createForm.name.trim()}
-              onClick={() => void handleCreateSubmit()}
+              onClick={() => void handleSubmitCreate()}
             >
-              {t("lora.newProject")}
+              {t("lora.create.submit")}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
       <ConfirmDialog
-        open={confirmDeleteOpen}
-        onOpenChange={setConfirmDeleteOpen}
-        title={tx(locale, "删除 LoRA 训练工程", "Delete LoRA Project")}
-        description={tx(
-          locale,
-          `确认永久删除训练工程 "${summary?.name ?? ""}" 及其样本映射记录？（底层素材库图像不会被删除）`,
-          `Delete LoRA project "${summary?.name ?? ""}" and its dataset item bindings?`,
-        )}
+        open={deleteOpen}
+        onOpenChange={onDeleteOpenChange}
+        title={t("common.delete")}
+        description={t("lora.deleteDesc")}
         confirmLabel={t("common.delete")}
+        variant="destructive"
         busy={busy}
         onConfirm={() => {
-          if (summary) {
-            void onDeleteProject(summary.name);
-          }
+          if (!detail) return;
+          void onDeleteProject(detail.summary.name).then(() => onDeleteOpenChange(false));
         }}
       />
-    </>
+    </div>
   );
 }

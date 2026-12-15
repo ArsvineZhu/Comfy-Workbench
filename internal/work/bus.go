@@ -22,12 +22,14 @@ type subscriber struct {
 func lagEvent(oldest uint64) contract.TaggedEvent {
 	return contract.TaggedEvent{At: time.Now().UTC(), Sensitivity: contract.SensPublic, Event: contract.EventLagged{OldestSeq: oldest}}
 }
+
 func (s *subscriber) wake() {
 	select {
 	case s.wakeCh <- struct{}{}:
 	default:
 	}
 }
+
 func (s *subscriber) enqueue(ev contract.TaggedEvent) {
 	s.mu.Lock()
 	if s.closed {
@@ -47,6 +49,7 @@ func (s *subscriber) enqueue(ev contract.TaggedEvent) {
 	s.mu.Unlock()
 	s.wake()
 }
+
 func (s *subscriber) close() {
 	s.mu.Lock()
 	if !s.closed {
@@ -77,6 +80,7 @@ func newEventBus(busCap, replayCap int) *eventBus {
 	}
 	return &eventBus{nextSeq: 1, replayCap: replayCap, busCap: busCap, ring: make([]contract.TaggedEvent, replayCap), subs: map[uint64]*subscriber{}}
 }
+
 func (b *eventBus) publish(ctx context.Context, st contract.StagedEvent) contract.TaggedEvent {
 	tr := diag.TraceFrom(ctx)
 	b.mu.Lock()
@@ -99,6 +103,7 @@ func (b *eventBus) publish(ctx context.Context, st contract.StagedEvent) contrac
 	}
 	return tagged
 }
+
 func (b *eventBus) subscribe(ctx context.Context, fromSeq uint64) (<-chan contract.TaggedEvent, error) {
 	b.mu.Lock()
 	if b.closed {
@@ -133,6 +138,7 @@ func (b *eventBus) subscribe(ctx context.Context, fromSeq uint64) (<-chan contra
 	go b.runSubscriber(sub)
 	return sub.out, nil
 }
+
 func (b *eventBus) runSubscriber(s *subscriber) {
 	defer b.subWG.Done()
 	defer close(s.out)
@@ -172,6 +178,7 @@ func (b *eventBus) runSubscriber(s *subscriber) {
 		}
 	}
 }
+
 func (b *eventBus) close() {
 	b.mu.Lock()
 	if b.closed {
@@ -189,9 +196,11 @@ func (b *eventBus) close() {
 	}
 	b.subWG.Wait()
 }
+
 func (e *Engine) Subscribe(ctx context.Context, fromSeq uint64) (<-chan contract.TaggedEvent, error) {
 	return e.bus.subscribe(ctx, fromSeq)
 }
+
 func (e *Engine) Watch(ctx context.Context, fn func(contract.TaggedEvent)) {
 	ch, err := e.Subscribe(ctx, 0)
 	if err != nil {
@@ -219,6 +228,7 @@ func (e *Engine) Watch(ctx context.Context, fn func(contract.TaggedEvent)) {
 		}
 	}()
 }
+
 func TransformEvents(ctx context.Context, in <-chan contract.TaggedEvent, buf int, fn func(contract.TaggedEvent) (contract.TaggedEvent, bool)) <-chan contract.TaggedEvent {
 	out := make(chan contract.TaggedEvent, buf)
 	go func() {

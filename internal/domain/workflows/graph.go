@@ -2,6 +2,8 @@ package workflows
 
 import (
 	"bytes"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,94 +12,32 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
-
-const (
-	lgModeMuted             = 0x02
-	lgModeBypassed          = 0x04
-	defaultSubgraphInputID  = -0x0a
-	defaultSubgraphOutputID = -0x14
-	maxSubgraphDepth        = 0x10
-	linkTupleMinLen         = 0x05
-)
-
-type linkEdge struct {
-	ID, OriginSlot, TargetSlot int
-	OriginID, TargetID         string
-}
-
-type lgInputPin struct {
-	Name, Label, PinType string
-	LinkID               *int
-	HasWidget            bool
-}
-
-type lgOutputPin struct{ Name, Label, PinType string }
-
-type lgNode struct {
-	ID, Type, Title    string
-	Mode               int
-	Inputs             []lgInputPin
-	Outputs            []lgOutputPin
-	WidgetsValues      []any
-	WidgetsValuesNamed map[string]any
-}
-
-type sgPortDef struct{ Name, Label, PinType string }
-
-type lgSubgraph struct {
-	ID, Name, InputNodeID, OutputNodeID string
-	Inputs, Outputs                     []sgPortDef
-	Nodes                               []lgNode
-	Links                               []linkEdge
-}
-
-type promptBindingSpec struct{ Key, NodeLocatorID, InputName string }
-type inputTarget struct{ NodeID, InputName string }
 
 type parsedWorkflow struct {
-	Name, WorkflowID                     string
-	sourcePath                           string
-	HasModes                             bool
-	SubgraphCount                        int
-	PromptGraph                          map[string]map[string]any
-	NodeTitles, OutputStages             map[string]string
-	Bindings                             map[string]promptBindingSpec
-	CallTargets                          map[string][]inputTarget
-	CallDefaults                         map[string]any
-	CallTypes, CallLabels, CallNodeTypes map[string]string
-	baseControls                         []resolvedControlMeta
-	baseControlIdx                       map[string]resolvedControlMeta
-	baseModeInputs, baseOutputNodes      []string
+	Name            string
+	WorkflowID      string
+	sourcePath      string
+	HasModes        bool
+	SubgraphCount   int
+	PromptGraph     map[string]map[string]any
+	NodeTitles      map[string]string
+	OutputStages    map[string]string
+	Bindings        map[string]promptBindingSpec
+	CallTargets     map[string][]inputTarget
+	CallDefaults    map[string]any
+	CallTypes       map[string]string
+	CallLabels      map[string]string
+	CallNodeTypes   map[string]string
+	baseControls    []resolvedControlMeta
+	baseControlIdx  map[string]resolvedControlMeta
+	baseModeInputs  []string
+	baseOutputNodes []string
 }
 
-type resolvedWire struct {
-	isLink, hasLiteral bool
-	nodeID, callParam  string
-	slot               int
-	literal            any
-}
-
-func (w resolvedWire) toInputValue() (any, bool) {
-	if w.isLink {
-		return []any{w.nodeID, w.slot}, true
-	}
-	if w.hasLiteral {
-		return deepCloneAny(w.literal), true
-	}
-	return nil, false
-}
-
-type flattenState struct {
-	specs                                        *compiledSpecs
-	subgraphs                                    map[string]lgSubgraph
-	prompt                                       map[string]map[string]any
-	titles, callTypes, callLabels, callNodeTypes map[string]string
-	callTargets                                  map[string][]inputTarget
-	callDefaults                                 map[string]any
+type resolvedControlMeta struct {
+	field   contract.ControlField
+	targets []inputTarget
 }
 
 func isFileWithinDir(root, candidate string) bool {
@@ -131,7 +71,9 @@ func loadWorkflowsFromDirCached(dir string, specs *compiledSpecs, prevCache map[
 		}
 		return nil, nil, nil, diag.Wrap(err, contract.ErrDataDirUnusable, "failed reading workflows directory", map[string]any{"dir": dir})
 	}
-	byName, names, nextCache := make(map[string]*parsedWorkflow), []string{}, make(map[string]cachedWorkflowFile, len(entries))
+	byName := make(map[string]*parsedWorkflow)
+	names := []string{}
+	nextCache := make(map[string]cachedWorkflowFile, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
 			continue
@@ -161,7 +103,9 @@ func loadWorkflowsFromDirCached(dir string, specs *compiledSpecs, prevCache map[
 			parsed.sourcePath = fullPath
 		}
 		nextCache[fullPath] = cachedWorkflowFile{key: statKey, parsed: parsed}
-		byName[wfName], byName[entry.Name()], names = parsed, parsed, append(names, wfName)
+		byName[wfName] = parsed
+		byName[entry.Name()] = parsed
+		names = append(names, wfName)
 	}
 	sort.Strings(names)
 	return byName, names, nextCache, nil
@@ -185,13 +129,17 @@ func parseWorkflowBytes(name string, raw []byte, specs *compiledSpecs) (*parsedW
 		return nil, err
 	}
 	metas, modeInputs, outputNodes := computeWorkflowControls(wf, specs, nil)
-	wf.baseControls, wf.baseControlIdx = metas, indexControlMetas(metas)
-	wf.baseModeInputs, wf.baseOutputNodes = modeInputs, outputNodes
+	wf.baseControls = metas
+	wf.baseControlIdx = indexControlMetas(metas)
+	wf.baseModeInputs = modeInputs
+	wf.baseOutputNodes = outputNodes
 	return wf, nil
 }
 
 func parseAPIPromptWorkflow(name string, root map[string]any, specs *compiledSpecs) (*parsedWorkflow, error) {
-	graph, titles, hasModes := make(map[string]map[string]any, len(root)), make(map[string]string, len(root)), false
+	graph := make(map[string]map[string]any, len(root))
+	titles := make(map[string]string, len(root))
+	hasModes := false
 	for nodeID, val := range root {
 		nm, _ := val.(map[string]any)
 		ct := jsonString(nm["class_type"])
@@ -206,7 +154,8 @@ func parseAPIPromptWorkflow(name string, root map[string]any, specs *compiledSpe
 		nodeCopy := map[string]any{"class_type": ct, "inputs": inputs}
 		if meta, isMap := nm["_meta"].(map[string]any); isMap {
 			if t := jsonString(meta["title"]); t != "" {
-				titles[nodeID], nodeCopy["_meta"] = t, map[string]any{"title": t}
+				titles[nodeID] = t
+				nodeCopy["_meta"] = map[string]any{"title": t}
 			}
 		}
 		graph[nodeID] = nodeCopy
@@ -214,404 +163,19 @@ func parseAPIPromptWorkflow(name string, root map[string]any, specs *compiledSpe
 	if len(graph) == 0 {
 		return nil, diag.NewFault(contract.ErrValidation, "workflow json contains no executable nodes", map[string]any{"workflow": name})
 	}
-	return &parsedWorkflow{Name: name, HasModes: hasModes, PromptGraph: graph, NodeTitles: titles, Bindings: map[string]promptBindingSpec{}, OutputStages: map[string]string{}, CallTargets: map[string][]inputTarget{}, CallDefaults: map[string]any{}, CallTypes: map[string]string{}, CallLabels: map[string]string{}, CallNodeTypes: map[string]string{}}, nil
-}
-
-func parseLiteGraphWorkflow(name string, root map[string]any, specs *compiledSpecs) (*parsedWorkflow, error) {
-	rootNodes, err := decodeLGNodes(root["nodes"])
-	if err != nil {
-		return nil, diag.Wrap(err, contract.ErrValidation, "invalid LiteGraph nodes array", map[string]any{"workflow": name})
-	}
-	subgraphs := map[string]lgSubgraph{}
-	if defs, ok := root["definitions"].(map[string]any); ok {
-		for _, sgMap := range asMapSlice(defs["subgraphs"]) {
-			sg, sgErr := decodeSubgraph(sgMap)
-			if sgErr != nil {
-				return nil, sgErr
-			}
-			if sg.ID != "" {
-				subgraphs[sg.ID] = sg
-			}
-		}
-	}
-	bindings, outputStages := decodePromptIDEExtras(root["extra"])
-	st := &flattenState{specs: specs, subgraphs: subgraphs, prompt: map[string]map[string]any{}, titles: map[string]string{}, callTargets: map[string][]inputTarget{}, callDefaults: map[string]any{}, callTypes: map[string]string{}, callLabels: map[string]string{}, callNodeTypes: map[string]string{}}
-	if _, err := st.flattenScope("", rootNodes, decodeLGLinks(root["links"]), nil, "", "", 0, map[string]bool{}); err != nil {
-		return nil, err
-	}
-	if len(st.prompt) == 0 {
-		return nil, diag.NewFault(contract.ErrValidation, "LiteGraph workflow produced empty prompt graph", map[string]any{"workflow": name})
-	}
-	hasModes := false
-	for _, n := range st.prompt {
-		hasModes = hasModes || jsonString(n["class_type"]) == specs.modes.ModeClass
-	}
-	return &parsedWorkflow{Name: name, WorkflowID: jsonString(root["id"]), HasModes: hasModes, SubgraphCount: len(subgraphs), PromptGraph: st.prompt, NodeTitles: st.titles, Bindings: bindings, OutputStages: outputStages, CallTargets: st.callTargets, CallDefaults: st.callDefaults, CallTypes: st.callTypes, CallLabels: st.callLabels, CallNodeTypes: st.callNodeTypes}, nil
-}
-
-type scopeWireResolver struct {
-	prefix, inputNodeID string
-	boundaryIn          map[int]resolvedWire
-	nodesByID           map[string]lgNode
-	linkByID            map[int]linkEdge
-	inEdgeByTarget      map[string]map[int]linkEdge
-	subOutputs          map[string]map[int]resolvedWire
-}
-
-func newScopeWireResolver(prefix, inputNodeID string, nodes []lgNode, links []linkEdge, boundaryIn map[int]resolvedWire) *scopeWireResolver {
-	r := &scopeWireResolver{
-		prefix: prefix, inputNodeID: inputNodeID, boundaryIn: boundaryIn,
-		nodesByID: make(map[string]lgNode, len(nodes)), linkByID: make(map[int]linkEdge, len(links)),
-		inEdgeByTarget: make(map[string]map[int]linkEdge), subOutputs: make(map[string]map[int]resolvedWire),
-	}
-	for _, n := range nodes {
-		r.nodesByID[n.ID] = n
-	}
-	for _, l := range links {
-		r.linkByID[l.ID] = l
-		if r.inEdgeByTarget[l.TargetID] == nil {
-			r.inEdgeByTarget[l.TargetID] = map[int]linkEdge{}
-		}
-		r.inEdgeByTarget[l.TargetID][l.TargetSlot] = l
-	}
-	return r
-}
-
-func (r *scopeWireResolver) resolveInputSlot(n lgNode, slotIdx int, seen map[string]bool) (resolvedWire, bool) {
-	if slotIdx < len(n.Inputs) && n.Inputs[slotIdx].LinkID != nil {
-		if edge, ok := r.linkByID[*n.Inputs[slotIdx].LinkID]; ok {
-			return r.resolveOrigin(edge.OriginID, edge.OriginSlot, seen), true
-		}
-	}
-	if edge, hasEdge := r.inEdgeByTarget[n.ID][slotIdx]; hasEdge {
-		return r.resolveOrigin(edge.OriginID, edge.OriginSlot, seen), true
-	}
-	return resolvedWire{}, false
-}
-
-func (r *scopeWireResolver) resolveOrigin(originID string, originSlot int, seen map[string]bool) resolvedWire {
-	visitKey := originID + "#" + strconv.Itoa(originSlot)
-	if seen[visitKey] {
-		return resolvedWire{}
-	}
-	nextSeen := make(map[string]bool, len(seen)+1)
-	for k, v := range seen {
-		nextSeen[k] = v
-	}
-	nextSeen[visitKey] = true
-	if r.inputNodeID != "" && originID == r.inputNodeID {
-		return r.boundaryIn[originSlot]
-	}
-	srcNode, exists := r.nodesByID[originID]
-	if !exists || srcNode.Mode == lgModeMuted {
-		return resolvedWire{}
-	}
-	if srcNode.Mode == lgModeBypassed {
-		if s := findBypassSlot(srcNode, originSlot); s >= 0 {
-			w, _ := r.resolveInputSlot(srcNode, s, nextSeen)
-			return w
-		}
-		return resolvedWire{}
-	}
-	switch srcNode.Type {
-	case "Reroute":
-		w, _ := r.resolveInputSlot(srcNode, 0, nextSeen)
-		return w
-	case "PrimitiveNode":
-		if len(srcNode.WidgetsValues) > 0 {
-			return resolvedWire{hasLiteral: true, literal: deepCloneAny(srcNode.WidgetsValues[0])}
-		}
-		return resolvedWire{}
-	}
-	if sgOut, isSG := r.subOutputs[originID]; isSG {
-		return sgOut[originSlot]
-	}
-	return resolvedWire{isLink: true, nodeID: qualifyNodeID(r.prefix, originID), slot: originSlot}
-}
-
-func isNonExecutableLGNode(n lgNode) bool {
-	if n.Mode == lgModeMuted || n.Mode == lgModeBypassed {
-		return true
-	}
-	switch n.Type {
-	case "Note", "MarkdownNote", "Reroute", "PrimitiveNode":
-		return true
-	default:
-		return false
-	}
-}
-
-func (st *flattenState) flattenScope(prefix string, nodes []lgNode, links []linkEdge, boundaryIn map[int]resolvedWire, inputNodeID, outputNodeID string, depth int, activeSubgraphs map[string]bool) (map[int]resolvedWire, error) {
-	if depth > maxSubgraphDepth {
-		return nil, diag.NewFault(contract.ErrValidation, "subgraph nesting exceeds maximum depth", nil)
-	}
-	resolver := newScopeWireResolver(prefix, inputNodeID, nodes, links, boundaryIn)
-	for _, n := range topoSortScopeNodes(nodes, links) {
-		if isNonExecutableLGNode(n) {
-			continue
-		}
-		fullID := qualifyNodeID(prefix, n.ID)
-		pinFn := func(slotIdx int) (resolvedWire, bool) {
-			return resolver.resolveInputSlot(n, slotIdx, map[string]bool{})
-		}
-		if sg, isSubgraph := st.subgraphs[n.Type]; isSubgraph {
-			if activeSubgraphs[sg.ID] || activeSubgraphs[n.Type] {
-				return nil, diag.NewFault(contract.ErrValidation, "cyclic LiteGraph subgraph reference detected", map[string]any{"subgraph": n.Type})
-			}
-			nextActive := make(map[string]bool, len(activeSubgraphs)+2)
-			for k, v := range activeSubgraphs {
-				nextActive[k] = v
-			}
-			nextActive[sg.ID], nextActive[n.Type] = true, true
-			st.callNodeTypes[fullID] = sg.Name
-			childOut, err := st.flattenScope(fullID, sg.Nodes, sg.Links, st.buildSubgraphBoundary(fullID, n, sg, pinFn), sg.InputNodeID, sg.OutputNodeID, depth+1, nextActive)
-			if err != nil {
-				return nil, err
-			}
-			resolver.subOutputs[n.ID] = childOut
-			continue
-		}
-		nodeObj := map[string]any{"class_type": n.Type, "inputs": st.extractStandardNodeInputs(fullID, n, pinFn)}
-		if title := strings.TrimSpace(n.Title); title != "" {
-			st.titles[fullID], nodeObj["_meta"] = title, map[string]any{"title": title}
-		}
-		st.prompt[fullID] = nodeObj
-	}
-	outWires := make(map[int]resolvedWire)
-	for _, l := range links {
-		if outputNodeID != "" && l.TargetID == outputNodeID {
-			outWires[l.TargetSlot] = resolver.resolveOrigin(l.OriginID, l.OriginSlot, map[string]bool{})
-		}
-	}
-	return outWires, nil
-}
-
-func findBypassSlot(srcNode lgNode, originSlot int) int {
-	if originSlot >= 0 && originSlot < len(srcNode.Outputs) && srcNode.Outputs[originSlot].PinType != "" {
-		for idx, pin := range srcNode.Inputs {
-			if strings.EqualFold(pin.PinType, srcNode.Outputs[originSlot].PinType) {
-				return idx
-			}
-		}
-	}
-	if originSlot >= 0 && originSlot < len(srcNode.Inputs) {
-		return originSlot
-	}
-	if len(srcNode.Inputs) > 0 {
-		return 0
-	}
-	return -1
-}
-
-func (st *flattenState) buildSubgraphBoundary(callFullID string, callNode lgNode, sg lgSubgraph, resolvePin func(int) (resolvedWire, bool)) map[int]resolvedWire {
-	widgetDefaults := st.decodeSubgraphCallWidgets(callNode, sg)
-	boundary := make(map[int]resolvedWire, len(sg.Inputs))
-	for slotIdx, sgIn := range sg.Inputs {
-		paramKey := callFullID + ":" + sgIn.Name
-		st.callTypes[paramKey] = sgIn.PinType
-		if sgIn.Label != "" {
-			st.callLabels[paramKey] = sgIn.Label
-		}
-		if val, hasDef := widgetDefaults[sgIn.Name]; hasDef {
-			st.callDefaults[paramKey] = deepCloneAny(val)
-		}
-		if wire, linked := resolvePin(slotIdx); linked && (wire.isLink || wire.hasLiteral) {
-			boundary[slotIdx] = wire
-		} else if val, hasDef := widgetDefaults[sgIn.Name]; hasDef {
-			boundary[slotIdx] = resolvedWire{hasLiteral: true, literal: deepCloneAny(val), callParam: paramKey}
-		}
-	}
-	return boundary
-}
-
-func (st *flattenState) decodeSubgraphCallWidgets(callNode lgNode, sg lgSubgraph) map[string]any {
-	out, wvIdx := make(map[string]any, len(sg.Inputs)), 0
-	for slotIdx, sgIn := range sg.Inputs {
-		consumesSlot := false
-		if slotIdx < len(callNode.Inputs) {
-			consumesSlot = callNode.Inputs[slotIdx].HasWidget
-		} else {
-			for _, part := range strings.Split(sgIn.PinType, ",") {
-				if st.specs.subgraphWidgetSet[strings.ToUpper(strings.TrimSpace(part))] {
-					consumesSlot = true
-					break
-				}
-			}
-		}
-		if consumesSlot && wvIdx < len(callNode.WidgetsValues) {
-			out[sgIn.Name] = deepCloneAny(callNode.WidgetsValues[wvIdx])
-			wvIdx++
-		}
-	}
-	for k, v := range callNode.WidgetsValuesNamed {
-		out[k] = deepCloneAny(v)
-	}
-	return out
-}
-
-func (st *flattenState) extractStandardNodeInputs(fullID string, n lgNode, resolvePin func(int) (resolvedWire, bool)) map[string]any {
-	inputs := make(map[string]any)
-	if slots, hasStatic := st.specs.nodes.StaticWidgetSlots[n.Type]; hasStatic {
-		for idx, slotNamePtr := range slots {
-			if slotNamePtr != nil && *slotNamePtr != "" && idx < len(n.WidgetsValues) && n.WidgetsValues[idx] != nil {
-				inputs[*slotNamePtr] = deepCloneAny(n.WidgetsValues[idx])
-			}
-		}
-	} else {
-		wIdx := 0
-		for _, pin := range n.Inputs {
-			if pin.HasWidget && wIdx < len(n.WidgetsValues) {
-				inputs[pin.Name] = deepCloneAny(n.WidgetsValues[wIdx])
-				wIdx++
-			}
-		}
-	}
-	for k, v := range n.WidgetsValuesNamed {
-		if k != "control_after_generate" && k != "upload" {
-			inputs[k] = deepCloneAny(v)
-		}
-	}
-	for slotIdx, pin := range n.Inputs {
-		if wire, linked := resolvePin(slotIdx); linked {
-			if val, ok := wire.toInputValue(); ok {
-				inputs[pin.Name] = val
-				if wire.callParam != "" {
-					st.callTargets[wire.callParam] = append(st.callTargets[wire.callParam], inputTarget{NodeID: fullID, InputName: pin.Name})
-				}
-			}
-		}
-	}
-	return inputs
-}
-
-func topoSortScopeNodes(nodes []lgNode, links []linkEdge) []lgNode {
-	idxByID, deps := make(map[string]int, len(nodes)), make(map[string][]string, len(nodes))
-	for i, n := range nodes {
-		idxByID[n.ID] = i
-	}
-	for _, l := range links {
-		if _, ok1 := idxByID[l.OriginID]; ok1 && l.OriginID != l.TargetID {
-			if _, ok2 := idxByID[l.TargetID]; ok2 {
-				deps[l.TargetID] = append(deps[l.TargetID], l.OriginID)
-			}
-		}
-	}
-	state, out := make(map[string]int, len(nodes)), make([]lgNode, 0, len(nodes))
-	var visit func(id string)
-	visit = func(id string) {
-		if state[id] != 0 {
-			return
-		}
-		state[id] = 1
-		for _, dep := range deps[id] {
-			visit(dep)
-		}
-		state[id], out = 2, append(out, nodes[idxByID[id]])
-	}
-	for _, n := range nodes {
-		visit(n.ID)
-	}
-	return out
-}
-
-func qualifyNodeID(prefix, id string) string {
-	if prefix == "" {
-		return id
-	}
-	return prefix + ":" + id
-}
-
-func decodeLGNodes(raw any) ([]lgNode, error) {
-	if _, ok := raw.([]any); !ok {
-		return nil, diag.NewFault(contract.ErrValidation, "expected nodes array", nil)
-	}
-	var out []lgNode
-	for _, m := range asMapSlice(raw) {
-		n := lgNode{ID: jsonIDString(m["id"]), Type: jsonString(m["type"]), Title: jsonString(m["title"]), Mode: int(jsonInt64(m["mode"]))}
-		for _, pm := range asMapSlice(m["inputs"]) {
-			pin := lgInputPin{Name: jsonString(pm["name"]), Label: jsonString(pm["label"]), PinType: jsonString(pm["type"]), HasWidget: pm["widget"] != nil}
-			if pm["link"] != nil {
-				lid := int(jsonInt64(pm["link"]))
-				pin.LinkID = &lid
-			}
-			n.Inputs = append(n.Inputs, pin)
-		}
-		for _, pm := range asMapSlice(m["outputs"]) {
-			n.Outputs = append(n.Outputs, lgOutputPin{Name: jsonString(pm["name"]), Label: jsonString(pm["label"]), PinType: jsonString(pm["type"])})
-		}
-		switch wv := m["widgets_values"].(type) {
-		case []any:
-			n.WidgetsValues = wv
-		case map[string]any:
-			n.WidgetsValuesNamed = wv
-		}
-		if wvn, isMap := m["widgets_values_named"].(map[string]any); isMap {
-			n.WidgetsValuesNamed = wvn
-		}
-		if n.ID != "" && n.Type != "" {
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-
-func decodeLGLinks(raw any) []linkEdge {
-	arr, _ := raw.([]any)
-	var out []linkEdge
-	for _, item := range arr {
-		switch typed := item.(type) {
-		case []any:
-			if len(typed) >= linkTupleMinLen {
-				out = append(out, linkEdge{ID: int(jsonInt64(typed[0])), OriginID: jsonIDString(typed[1]), OriginSlot: int(jsonInt64(typed[2])), TargetID: jsonIDString(typed[3]), TargetSlot: int(jsonInt64(typed[4]))})
-			}
-		case map[string]any:
-			out = append(out, linkEdge{ID: int(jsonInt64(typed["id"])), OriginID: jsonIDString(typed["origin_id"]), OriginSlot: int(jsonInt64(typed["origin_slot"])), TargetID: jsonIDString(typed["target_id"]), TargetSlot: int(jsonInt64(typed["target_slot"]))})
-		}
-	}
-	return out
-}
-
-func decodeSubgraph(m map[string]any) (lgSubgraph, error) {
-	nodes, err := decodeLGNodes(m["nodes"])
-	if err != nil {
-		return lgSubgraph{}, err
-	}
-	decodePorts := func(v any) []sgPortDef {
-		var ports []sgPortDef
-		for _, pm := range asMapSlice(v) {
-			ports = append(ports, sgPortDef{Name: jsonString(pm["name"]), Label: jsonString(pm["label"]), PinType: jsonString(pm["type"])})
-		}
-		return ports
-	}
-	sg := lgSubgraph{ID: jsonString(m["id"]), Name: jsonString(m["name"]), InputNodeID: strconv.Itoa(defaultSubgraphInputID), OutputNodeID: strconv.Itoa(defaultSubgraphOutputID), Nodes: nodes, Links: decodeLGLinks(m["links"]), Inputs: decodePorts(m["inputs"]), Outputs: decodePorts(m["outputs"])}
-	if inNode, ok := m["inputNode"].(map[string]any); ok && inNode["id"] != nil {
-		sg.InputNodeID = jsonIDString(inNode["id"])
-	}
-	if outNode, ok := m["outputNode"].(map[string]any); ok && outNode["id"] != nil {
-		sg.OutputNodeID = jsonIDString(outNode["id"])
-	}
-	return sg, nil
-}
-
-func decodePromptIDEExtras(extraRaw any) (map[string]promptBindingSpec, map[string]string) {
-	bindings, stages := map[string]promptBindingSpec{}, map[string]string{}
-	extraMap, _ := extraRaw.(map[string]any)
-	pide, _ := extraMap["prompt_ide"].(map[string]any)
-	if rawStages, isMap := pide["outputStages"].(map[string]any); isMap {
-		for k, v := range rawStages {
-			if s := jsonString(v); s != "" {
-				stages[k] = s
-			}
-		}
-	}
-	if rawBinds, isMap := pide["bindings"].(map[string]any); isMap {
-		for key, v := range rawBinds {
-			if bm, ok := v.(map[string]any); ok {
-				bindings[key] = promptBindingSpec{Key: key, NodeLocatorID: jsonIDString(bm["nodeLocatorId"]), InputName: jsonString(bm["inputName"])}
-			}
-		}
-	}
-	return bindings, stages
+	return &parsedWorkflow{
+		Name:          name,
+		HasModes:      hasModes,
+		PromptGraph:   graph,
+		NodeTitles:    titles,
+		Bindings:      map[string]promptBindingSpec{},
+		OutputStages:  map[string]string{},
+		CallTargets:   map[string][]inputTarget{},
+		CallDefaults:  map[string]any{},
+		CallTypes:     map[string]string{},
+		CallLabels:    map[string]string{},
+		CallNodeTypes: map[string]string{},
+	}, nil
 }
 
 func asMapSlice(v any) []map[string]any {
@@ -708,11 +272,6 @@ func jsonInt64(v any) int64 {
 	}
 }
 
-type resolvedControlMeta struct {
-	field   contract.ControlField
-	targets []inputTarget
-}
-
 func extractWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInfo map[string]any) ([]resolvedControlMeta, []string, []string) {
 	if len(objectInfo) == 0 && wf.baseControls != nil {
 		return wf.baseControls, wf.baseModeInputs, wf.baseOutputNodes
@@ -725,7 +284,8 @@ func computeWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInf
 	for _, b := range wf.Bindings {
 		bindByLoc[b.NodeLocatorID+":"+b.InputName] = b
 	}
-	covered, metas := make(map[string]bool), []resolvedControlMeta{}
+	covered := make(map[string]bool)
+	metas := []resolvedControlMeta{}
 	callKeys := make([]string, 0, len(wf.CallTargets))
 	for k := range wf.CallTargets {
 		callKeys = append(callKeys, k)
@@ -740,18 +300,45 @@ func computeWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInf
 		if sep <= 0 {
 			continue
 		}
-		callID, inName := paramKey[:sep], paramKey[sep+1:]
-		defVal, pinType, bindKey := wf.CallDefaults[paramKey], wf.CallTypes[paramKey], bindByLoc[paramKey].Key
+		callID := paramKey[:sep]
+		inName := paramKey[sep+1:]
+		defVal := wf.CallDefaults[paramKey]
+		pinType := wf.CallTypes[paramKey]
+		bindKey := bindByLoc[paramKey].Key
 		kind := classifyControlKind(bindKey, inName, pinType, defVal, specs)
 		choices := resolveControlChoices(bindKey, inName, kind, defVal, specs, objectInfo)
+		if len(choices) > 0 && kind == "string" {
+			kind = "enum"
+		}
 		minP, maxP, stepP := resolveControlConstraints(bindKey, inName, specs)
-		title := firstStr(wf.CallLabels[paramKey], resolveControlLabel(bindKey, inName, wf.CallNodeTypes[callID], specs))
+		group := resolveControlGroup(bindKey, inName, wf.CallNodeTypes[callID], targets, wf.PromptGraph, specs)
+		isPost := isPostprocessControl(callID, group, targets, wf.PromptGraph, bindByLoc, specs)
+		sgTitle := wf.CallNodeTypes[callID]
+		labelZh, labelEn := resolveControlLocalizedLabels(bindKey, inName, sgTitle, wf.CallLabels[paramKey], isPost, specs)
 		metas = append(metas, resolvedControlMeta{
-			field:   contract.ControlField{Key: paramKey, BindingKey: bindKey, NodeID: callID, NodeTitle: title, InputName: inName, Group: resolveControlGroup(bindKey, inName, wf.CallNodeTypes[callID], targets, wf.PromptGraph, specs), Kind: kind, Default: deepCloneAny(defVal), Min: minP, Max: maxP, Step: stepP, Choices: choices},
+			field: contract.ControlField{
+				Key:        paramKey,
+				BindingKey: bindKey,
+				NodeID:     callID,
+				NodeTitle:  firstStr(sgTitle, wf.CallLabels[paramKey], labelZh),
+				InputName:  inName,
+				Label:      labelZh,
+				LabelEn:    labelEn,
+				Group:      group,
+				Kind:       kind,
+				Advanced:   !isPrimaryControl(bindKey, inName, isPost, specs),
+				Default:    deepCloneAny(defVal),
+				Min:        minP,
+				Max:        maxP,
+				Step:       stepP,
+				Choices:    choices,
+			},
 			targets: targets,
 		})
 	}
-	nodeIDs, outputNodes, modeInputs := make([]string, 0, len(wf.PromptGraph)), []string{}, []string{}
+	nodeIDs := make([]string, 0, len(wf.PromptGraph))
+	outputNodes := []string{}
+	modeInputs := []string{}
 	for nid, node := range wf.PromptGraph {
 		nodeIDs = append(nodeIDs, nid)
 		if specs.modes.outputSet[jsonString(node["class_type"])] {
@@ -767,6 +354,9 @@ func computeWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInf
 	}
 	inferred := inferDirectAPIBindings(wf, nodeIDs)
 	for _, nid := range nodeIDs {
+		if wf.SubgraphCount > 0 && strings.Contains(nid, ":") {
+			continue
+		}
 		node := wf.PromptGraph[nid]
 		ct := jsonString(node["class_type"])
 		if ct == "PromptIDE" || specs.modes.outputSet[ct] || ct == specs.modes.SwitchClass {
@@ -779,11 +369,13 @@ func computeWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInf
 		}
 		sort.Strings(inNames)
 		for _, inName := range inNames {
-			targetID, val := nid+":"+inName, inMap[inName]
+			targetID := nid + ":" + inName
+			val := inMap[inName]
 			if _, isLink := parsePromptLink(val); covered[targetID] || isLink {
 				continue
 			}
-			bindKey, pinType := firstStr(bindByLoc[targetID].Key, inferred[targetID]), ""
+			bindKey := firstStr(bindByLoc[targetID].Key, inferred[targetID])
+			pinType := ""
 			if ct == "LoadImage" && inName == "image" {
 				pinType = "IMAGE_FILE"
 			}
@@ -793,19 +385,42 @@ func computeWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInf
 				kind = "enum"
 			}
 			minP, maxP, stepP := resolveControlConstraints(bindKey, inName, specs)
-			title := firstStr(wf.NodeTitles[nid], resolveControlLabel(bindKey, inName, ct, specs))
-			tSlice, ctrlKey := []inputTarget{{NodeID: nid, InputName: inName}}, targetID
+			tSlice := []inputTarget{{NodeID: nid, InputName: inName}}
+			ctrlKey := targetID
 			if ct == specs.modes.ModeClass {
 				ctrlKey = inName
 			}
+			group := resolveControlGroup(bindKey, inName, ct, tSlice, wf.PromptGraph, specs)
+			isPost := isPostprocessControl(nid, group, tSlice, wf.PromptGraph, bindByLoc, specs)
+			nodeTitle := firstStr(wf.NodeTitles[nid], ct)
+			labelZh, labelEn := resolveControlLocalizedLabels(bindKey, inName, nodeTitle, "", isPost, specs)
 			metas = append(metas, resolvedControlMeta{
-				field:   contract.ControlField{Key: ctrlKey, BindingKey: bindKey, NodeID: nid, NodeTitle: title, InputName: inName, Group: resolveControlGroup(bindKey, inName, ct, tSlice, wf.PromptGraph, specs), Kind: kind, Default: deepCloneAny(val), Min: minP, Max: maxP, Step: stepP, Choices: choices},
+				field: contract.ControlField{
+					Key:        ctrlKey,
+					BindingKey: bindKey,
+					NodeID:     nid,
+					NodeTitle:  firstStr(wf.NodeTitles[nid], labelZh),
+					InputName:  inName,
+					Label:      labelZh,
+					LabelEn:    labelEn,
+					Group:      group,
+					Kind:       kind,
+					Advanced:   !isPrimaryControl(bindKey, inName, isPost, specs),
+					Default:    deepCloneAny(val),
+					Min:        minP,
+					Max:        maxP,
+					Step:       stepP,
+					Choices:    choices,
+				},
 				targets: tSlice,
 			})
 		}
 	}
+	wireImageToggleLinks(metas, wf.PromptGraph, specs)
 	sort.SliceStable(metas, func(i, j int) bool {
-		if ri, rj := controlSortRank(metas[i].field, specs), controlSortRank(metas[j].field, specs); ri != rj {
+		ri := controlSortRank(metas[i].field, specs)
+		rj := controlSortRank(metas[j].field, specs)
+		if ri != rj {
 			return ri < rj
 		}
 		return metas[i].field.Key < metas[j].field.Key
@@ -818,21 +433,27 @@ func inferDirectAPIBindings(wf *parsedWorkflow, sortedNodeIDs []string) map[stri
 		return nil
 	}
 	inferred := make(map[string]string)
-	hasCkpt, hasW, hasH, loraIdx := false, false, false, 0
+	hasCkpt := false
+	hasW := false
+	hasH := false
+	loraIdx := 0
 	for _, nid := range sortedNodeIDs {
 		node := wf.PromptGraph[nid]
 		inMap := nodeInputs(node)
 		switch jsonString(node["class_type"]) {
 		case "CheckpointLoaderSimple":
 			if !hasCkpt && inMap["ckpt_name"] != nil {
-				inferred[nid+":ckpt_name"], hasCkpt = "checkpoint", true
+				inferred[nid+":ckpt_name"] = "checkpoint"
+				hasCkpt = true
 			}
 		case "EmptyLatentImage":
 			if !hasW && inMap["width"] != nil {
-				inferred[nid+":width"], hasW = "width", true
+				inferred[nid+":width"] = "width"
+				hasW = true
 			}
 			if !hasH && inMap["height"] != nil {
-				inferred[nid+":height"], hasH = "height", true
+				inferred[nid+":height"] = "height"
+				hasH = true
 			}
 		case "LoraLoader", "LoraLoaderModelOnly", "PromptIDELoraBlockWeight":
 			if inMap["lora_name"] != nil {
@@ -974,13 +595,80 @@ func resolveControlConstraints(bindKey, inputName string, specs *compiledSpecs) 
 	return nil, nil, nil
 }
 
-func resolveControlLabel(bindKey, inputName, fallbackTitle string, specs *compiledSpecs) string {
-	for _, k := range []string{bindKey, inputName} {
-		if lbl := firstStr(specs.nodes.LabelsEn[k], specs.nodes.Labels[k]); k != "" && lbl != "" {
-			return lbl
+func isPostprocessControl(nodeID, group string, targets []inputTarget, graph map[string]map[string]any, bindByLoc map[string]promptBindingSpec, specs *compiledSpecs) bool {
+	if group == "postprocess" {
+		return true
+	}
+	for _, t := range targets {
+		if specs.postprocessClassSet[jsonString(graph[t.NodeID]["class_type"])] {
+			return true
 		}
 	}
-	return firstStr(fallbackTitle, inputName)
+	prefix := nodeID + ":"
+	for loc, spec := range bindByLoc {
+		if strings.HasPrefix(loc, prefix) && specs.postprocessBindingSet[spec.Key] {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrimaryControl(bindKey, inputName string, isPostprocess bool, specs *compiledSpecs) bool {
+	lookup := firstStr(bindKey, inputName)
+	_, inPrimary := specs.primaryKeyRank[lookup]
+	return (!isPostprocess && inPrimary) || inputName == "upscale_by"
+}
+
+func resolveControlLocalizedLabels(bindKey, inputName, nodeTitle, callLabel string, isPostprocess bool, specs *compiledSpecs) (string, string) {
+	lookupKeys := []string{bindKey, inputName}
+	var baseZh, baseEn string
+	for _, k := range lookupKeys {
+		if k == "" {
+			continue
+		}
+		if baseZh == "" {
+			baseZh = specs.nodes.Labels[k]
+		}
+		if baseEn == "" {
+			baseEn = specs.nodes.LabelsEn[k]
+		}
+	}
+	formatSide := func(base, fallback string) string {
+		if base != "" {
+			if isPostprocess && inputName != "upscale_by" && nodeTitle != "" && !strings.Contains(base, nodeTitle) {
+				return nodeTitle + " / " + base
+			}
+			return base
+		}
+		if callLabel != "" && nodeTitle != "" && !strings.Contains(callLabel, nodeTitle) {
+			return nodeTitle + " / " + callLabel
+		}
+		return firstStr(callLabel, nodeTitle, fallback)
+	}
+	return formatSide(baseZh, inputName), formatSide(baseEn, inputName)
+}
+
+func wireImageToggleLinks(metas []resolvedControlMeta, graph map[string]map[string]any, specs *compiledSpecs) {
+	if len(specs.nodes.ImageToggleInputs) == 0 {
+		return
+	}
+	toggleByInput := make(map[string]string)
+	for _, m := range metas {
+		if m.field.Kind != "bool" {
+			continue
+		}
+		isMode := jsonString(graph[m.field.NodeID]["class_type"]) == specs.modes.ModeClass
+		if isMode || toggleByInput[m.field.InputName] == "" {
+			toggleByInput[m.field.InputName] = m.field.Key
+		}
+	}
+	for i := range metas {
+		if metas[i].field.Kind == "image" && metas[i].field.BindingKey != "" {
+			if toggleIn := specs.nodes.ImageToggleInputs[metas[i].field.BindingKey]; toggleIn != "" {
+				metas[i].field.EnabledBy = toggleByInput[toggleIn]
+			}
+		}
+	}
 }
 
 func resolveControlGroup(bindKey, inputName, nodeClass string, targets []inputTarget, graph map[string]map[string]any, specs *compiledSpecs) string {

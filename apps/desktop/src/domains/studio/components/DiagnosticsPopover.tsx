@@ -1,12 +1,28 @@
 import { useState } from "react";
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, Crosshair, EyeOff, Info, PlusCircle, ShieldAlert,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  Crosshair,
+  EyeOff,
+  Info,
+  PlusCircle,
+  ShieldAlert,
   SlidersHorizontal,
 } from "lucide-react";
-import type { LintDiagnostic, LintRule, ResolvedTokenEntry, TagEntry } from "@comfy-workbench/protocol";
+import type {
+  LintDiagnostic,
+  LintRule,
+  ResolvedTokenEntry,
+  TagEntry,
+} from "@comfy-workbench/protocol";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Switch, cn } from "../../../ui";
 import { canonicalTagName, formatWeightedTag, parseTagWeight } from "../model/studioDocument";
-import { formatDiagnosticDescription, formatProvenanceLayer, useStudioText } from "../model/studioText";
+import {
+  formatDiagnosticDescription,
+  formatProvenanceLayer,
+  useStudioText,
+} from "../model/studioText";
 
 export interface DiagnosticsPopoverProps {
   readonly diagnostics: readonly LintDiagnostic[];
@@ -51,18 +67,18 @@ export function DiagnosticsPopover({
   onWhitelistTag,
   onOpenRulesModal,
 }: DiagnosticsPopoverProps): React.JSX.Element {
-  const { tr } = useStudioText();
+  const { t } = useStudioText();
   const [open, setOpen] = useState(false);
   const errorCount = diagnostics.filter((d) => d.severity === "error").length;
   const warningCount = diagnostics.filter((d) => d.severity === "warning").length;
   const badgeLabel =
     errorCount > 0
-      ? tr("studio.diagnosticErrors", "{count} issues", { count: diagnostics.length, })
+      ? t("studio.diagnosticErrors", { count: diagnostics.length })
       : warningCount > 0
-        ? tr("studio.diagnosticWarnings", "{count} conflicts", { count: warningCount, })
+        ? t("studio.diagnosticWarnings", { count: warningCount })
         : diagnostics.length > 0
-          ? tr("studio.diagnosticCount", "{count} diagnostics", { count: diagnostics.length, })
-          : tr("studio.noConflicts", "No conflicts");
+          ? t("studio.diagnosticCount", { count: diagnostics.length })
+          : t("studio.noConflicts");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -70,7 +86,7 @@ export function DiagnosticsPopover({
         <button
           type="button"
           data-diagnostics-count={diagnostics.length}
-          title={tr("studio.diagnosticsHint", "View and resolve prompt diagnostics")}
+          title={t("studio.diagnosticsHint")}
           className={cn(
             "studio-diag-trigger",
             errorCount > 0 && "studio-diag-trigger--error",
@@ -96,13 +112,11 @@ export function DiagnosticsPopover({
       </PopoverTrigger>
       <PopoverContent align="end" className="studio-diag-popover">
         <div className="studio-diag-popover__header">
-          <span className="studio-diag-popover__title">
-            {tr("studio.diagnostics", "Diagnostics and conflicts")}
-          </span>
+          <span className="studio-diag-popover__title">{t("studio.diagnostics")}</span>
           <span className="studio-diag-popover__count">
             {diagnostics.length === 0
-              ? tr("studio.noIssues", "No issues")
-              : tr("studio.diagnosticCount", "{count} diagnostics", { count: diagnostics.length, })}
+              ? t("studio.noIssues")
+              : t("studio.diagnosticCount", { count: diagnostics.length })}
           </span>
         </div>
         <div className="studio-diag-popover__toolbar">
@@ -110,9 +124,9 @@ export function DiagnosticsPopover({
             <Switch
               checked={lintEnabled}
               onCheckedChange={onToggleLint}
-              aria-label={tr("studio.enableChecks", "Check for semantic conflicts and unknown tags")}
+              aria-label={t("studio.enableChecks")}
             />
-            <span>{tr("studio.enableChecks", "Check for semantic conflicts and unknown tags")}</span>
+            <span>{t("studio.enableChecks")}</span>
           </div>
           <Button
             size="sm"
@@ -123,18 +137,16 @@ export function DiagnosticsPopover({
             }}
           >
             <SlidersHorizontal className="h-3 w-3" />
-            <span>{tr("studio.editRules", "Edit check rules")}</span>
+            <span>{t("studio.editRules")}</span>
           </Button>
         </div>
         {diagnostics.length === 0 ? (
-          <div className="studio-diag-popover__empty">
-            {tr("studio.checksPassed", "This scene passed the prompt syntax and semantic checks.")}
-          </div>
+          <div className="studio-diag-popover__empty">{t("studio.checksPassed")}</div>
         ) : (
           <div className="studio-diag-popover__list">
             {diagnostics.map((diag) => {
               const entries = resolveDiagnosticEntries(diag.tokenIds, tokenEntriesById);
-              const description = formatDiagnosticDescription(diag, rulesById, tr);
+              const description = formatDiagnosticDescription(diag, rulesById, t);
               const isUnknownTag = diag.kind === "unknownTag" || diag.code === "UNKNOWN_TAG";
 
               return (
@@ -150,7 +162,7 @@ export function DiagnosticsPopover({
                   <div className="studio-diag-item__message">{description}</div>
                   {entries.length > 0 ? (
                     <div className="studio-diag-item__tokens">
-                      <span className="studio-diag-item__label">{tr("studio.relatedTags", "Related tags")}</span>
+                      <span className="studio-diag-item__label">{t("studio.relatedTags")}</span>
                       {entries.map((entry) => {
                         const norm = canonicalTagName(entry.token.raw);
                         const dict = translations.get(norm);
@@ -163,8 +175,8 @@ export function DiagnosticsPopover({
                             : parsed.text;
                         const quickFixLabel =
                           entry.layer === "scene"
-                            ? tr("studio.disableDiagnosticTag", "Disable this tag")
-                            : tr("studio.muteDiagnosticTag", "Mute this inherited tag in this scene");
+                            ? t("studio.disableDiagnosticTag")
+                            : t("studio.muteDiagnosticTag");
 
                         return (
                           <div key={entry.token.id} className="studio-diag-token-pill">
@@ -174,7 +186,7 @@ export function DiagnosticsPopover({
                                 onLocateToken(entry);
                                 setOpen(false);
                               }}
-                              title={tr("studio.locateTag", "Locate this tag")}
+                              title={t("studio.locateTag")}
                               className="studio-diag-token-pill__locate"
                             >
                               <Crosshair className="h-3 w-3 shrink-0 text-[var(--geist-blue)]" />
@@ -183,7 +195,7 @@ export function DiagnosticsPopover({
                                 <span className="studio-diag-token-pill__zh">{dict.zh}</span>
                               ) : null}
                               <Badge variant="outline" className="studio-provenance-pill">
-                                {formatProvenanceLayer(entry.layer, tr)}
+                                {formatProvenanceLayer(entry.layer, t)}
                               </Badge>
                             </button>
                             <button
@@ -202,7 +214,9 @@ export function DiagnosticsPopover({
                   ) : diag.tags.length > 0 ? (
                     <div className="studio-diag-item__tokens">
                       {diag.tags.map((tag) => (
-                        <Badge key={tag} variant="outline" className="font-mono">{tag}</Badge>
+                        <Badge key={tag} variant="outline" className="font-mono">
+                          {tag}
+                        </Badge>
                       ))}
                     </div>
                   ) : null}
@@ -228,8 +242,7 @@ export function DiagnosticsPopover({
                             className="studio-quickfix-btn studio-quickfix-btn--suggest"
                           >
                             <span>
-                              {tr("studio.replaceWith", "Replace with")}{" "}
-                              {replacementText}
+                              {t("studio.replaceWith")} {replacementText}
                             </span>
                           </button>
                         );
@@ -241,7 +254,7 @@ export function DiagnosticsPopover({
                           className="studio-quickfix-btn"
                         >
                           <PlusCircle className="h-3 w-3" />
-                          <span>{tr("studio.allowlistTag", "Add to allowlist")}</span>
+                          <span>{t("studio.allowlistTag")}</span>
                         </button>
                       ) : null}
                     </div>

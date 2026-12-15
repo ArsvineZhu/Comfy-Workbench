@@ -15,7 +15,9 @@ import (
 func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *DesktopBridge) error {
 	bridge.core.BindDialogs(func(_ contract.FileDialogOpts) ([]string, error) { return []string{}, nil }, func(_ string) (string, error) { return "", nil })
 	staticFS := host.ResolveStaticFS(cfg)
-	_, _, _ = host.NewAssetHandler(staticFS, bridge.core), bridge.core.SingleInstanceID(), bridge.core.HasActiveJobs()
+	_ = host.NewAssetHandler(staticFS, bridge.core)
+	_ = bridge.core.SingleInstanceID()
+	_ = bridge.core.HasActiveJobs()
 	if cfg.SelfCheck {
 		if _, err := fs.Stat(staticFS, "index.html"); err != nil {
 			return err

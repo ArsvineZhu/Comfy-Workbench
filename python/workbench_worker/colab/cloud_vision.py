@@ -103,7 +103,8 @@ def validate_model_rel_path(rel: str) -> str:
 
 
 def build_vision_toolchain_tar_gz() -> bytes:
-    vision_dir, buffer = Path(__file__).resolve().parent.parent / "vision", io.BytesIO()
+    vision_dir = Path(__file__).resolve().parent.parent / "vision"
+    buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         marker = tarfile.TarInfo("workbench_worker/__init__.py")
         marker.size = 0

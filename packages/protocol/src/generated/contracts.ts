@@ -26,7 +26,7 @@ export type LoginPollState = "pending" | "approved" | "denied" | "expired";
 
 export type MediaPolicyMode = "show" | "blur" | "hide";
 
-export type MediaVariant = "blob" | "thumb" | "mask";
+export type MediaVariant = "blob" | "thumb" | "mask" | "preview";
 
 export type PermissionArea = "studio" | "runs" | "assets" | "lora" | "compute" | "models" | "settings";
 
@@ -198,6 +198,8 @@ export interface InteractivePrompt {
   readonly title: string;
   readonly message: string;
   readonly secret: boolean;
+  readonly confirmOnly?: boolean;
+  readonly url?: string;
 }
 
 export interface JobProgress {

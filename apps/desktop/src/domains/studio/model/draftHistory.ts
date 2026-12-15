@@ -25,7 +25,11 @@ export function undoDraftHistory<T>(history: DraftHistory<T>): DraftHistory<T> {
   if (history.past.length === 0) return history;
   const previous = history.past[history.past.length - 1];
   if (previous === undefined) return history;
-  return { past: history.past.slice(0, -1), present: previous, future: [history.present, ...history.future] };
+  return {
+    past: history.past.slice(0, -1),
+    present: previous,
+    future: [history.present, ...history.future],
+  };
 }
 
 export function redoDraftHistory<T>(history: DraftHistory<T>): DraftHistory<T> {

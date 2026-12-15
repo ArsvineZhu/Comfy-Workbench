@@ -1,6 +1,9 @@
 package workflows
 
 import (
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -8,10 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 const redactedMaskPlaceholder = "•••"
@@ -50,7 +49,8 @@ func (s *Service) CompileWorkflow(ctx context.Context, req contract.WorkflowComp
 	}
 	var colWF, scTitle, colTitle string
 	if col != nil {
-		colWF, colTitle = col.WorkflowName, col.Title
+		colWF = col.WorkflowName
+		colTitle = col.Title
 	}
 	if scene != nil {
 		scTitle = scene.Title
@@ -59,7 +59,9 @@ func (s *Service) CompileWorkflow(ctx context.Context, req contract.WorkflowComp
 	if err != nil {
 		return contract.CompiledWorkflowPlan{}, err
 	}
-	positive, negative, diagnostics := strings.TrimSpace(req.Positive), strings.TrimSpace(req.Negative), []contract.LintDiagnostic{}
+	positive := strings.TrimSpace(req.Positive)
+	negative := strings.TrimSpace(req.Negative)
+	diagnostics := []contract.LintDiagnostic{}
 	var effControls map[string]any
 	var provenance map[string]string
 	if col != nil || scene != nil || preset != nil {
@@ -67,8 +69,11 @@ func (s *Service) CompileWorkflow(ctx context.Context, req contract.WorkflowComp
 		if compErr != nil {
 			return contract.CompiledWorkflowPlan{}, compErr
 		}
-		positive, negative = firstStr(positive, preview.Positive), firstStr(negative, preview.Negative)
-		diagnostics, effControls, provenance = preview.Diagnostics, preview.EffectiveControls, preview.ControlProvenance
+		positive = firstStr(positive, preview.Positive)
+		negative = firstStr(negative, preview.Negative)
+		diagnostics = preview.Diagnostics
+		effControls = preview.EffectiveControls
+		provenance = preview.ControlProvenance
 	} else {
 		effControls, provenance = s.resolveEffectiveControls(wf, nil, nil, nil, req.Overrides, req.InputAssets)
 		if s.linter != nil && (positive != "" || negative != "") {
@@ -132,7 +137,8 @@ func (s *Service) resolveCompileLayers(ctx context.Context, collectionID, sceneI
 }
 
 func (s *Service) compileThreeLayerPrompt(ctx context.Context, col *contract.PromptCollection, scene *contract.PromptScene, preset *contract.PromptBasePreset, workflowName string, extraOverrides map[string]any, extraAssets map[string]string, redactSensitive bool) (contract.PreviewCompileOutput, error) {
-	suppressedSet, wardrobeMode := make(map[string]bool), contract.WardrobeInherit
+	suppressedSet := make(map[string]bool)
+	wardrobeMode := contract.WardrobeInherit
 	var sceneWardrobe []contract.TagToken
 	if scene != nil {
 		for _, id := range scene.Override.SuppressedTokenIDs {
@@ -145,8 +151,10 @@ func (s *Service) compileThreeLayerPrompt(ctx context.Context, col *contract.Pro
 		}
 		sceneWardrobe = scene.Override.WardrobeTokens
 	}
-	posEntries, negEntries := []contract.ResolvedTokenEntry{}, []contract.ResolvedTokenEntry{}
-	activePos, activeNeg := []contract.TagToken{}, []contract.TagToken{}
+	posEntries := []contract.ResolvedTokenEntry{}
+	negEntries := []contract.ResolvedTokenEntry{}
+	activePos := []contract.TagToken{}
+	activeNeg := []contract.TagToken{}
 	addList := func(tokens []contract.TagToken, layer, srcLabel, polarity, secID, sharedKey string, suppressible bool) {
 		for _, tok := range tokens {
 			if tok.Raw = strings.TrimSpace(tok.Raw); tok.Raw == "" {
@@ -233,7 +241,8 @@ func indexControlMetas(metas []resolvedControlMeta) map[string]resolvedControlMe
 }
 
 func (s *Service) resolveEffectiveControls(wf *parsedWorkflow, preset *contract.PromptBasePreset, col *contract.PromptCollection, scene *contract.PromptScene, extraOverrides map[string]any, extraAssets map[string]string) (map[string]any, map[string]string) {
-	eff, prov := make(map[string]any), make(map[string]string)
+	eff := make(map[string]any)
+	prov := make(map[string]string)
 	var metaIdx map[string]resolvedControlMeta
 	if wf != nil {
 		metas, _, _ := extractWorkflowControls(wf, s.specs, nil)
@@ -371,9 +380,11 @@ func resolveAndApplySeed(graph map[string]map[string]any, metas []resolvedContro
 	var seed int64
 	hasSeed := false
 	if explicitSeed != nil {
-		seed, hasSeed = *explicitSeed, true
+		seed = *explicitSeed
+		hasSeed = true
 	} else if primary != nil {
-		seed, hasSeed = jsonInt64(effControls[primary.field.Key]), true
+		seed = jsonInt64(effControls[primary.field.Key])
+		hasSeed = true
 	}
 	if !hasSeed || seed < 0 {
 		var b [0x08]byte
@@ -407,7 +418,8 @@ func injectPromptsIntoGraph(graph map[string]map[string]any, positive, negative 
 	if injected {
 		return
 	}
-	posTargets, negTargets := map[string]bool{}, map[string]bool{}
+	posTargets := map[string]bool{}
+	negTargets := map[string]bool{}
 	for _, node := range graph {
 		if ct := jsonString(node["class_type"]); ct == "KSampler" || ct == "KSamplerAdvanced" {
 			inMap := nodeInputs(node)
@@ -495,7 +507,8 @@ func assetFilenameForSHA(sha string) string {
 
 func formatPromptTokens(tokens []contract.TagToken, maskRedacted bool) string {
 	var sb strings.Builder
-	prevWasKeyword, hasWritten := false, false
+	prevWasKeyword := false
+	hasWritten := false
 	for _, tok := range tokens {
 		text := strings.TrimSpace(tok.Raw)
 		if text == "" {
@@ -513,7 +526,8 @@ func formatPromptTokens(tokens []contract.TagToken, maskRedacted bool) string {
 			}
 		}
 		sb.WriteString(text)
-		hasWritten, prevWasKeyword = true, isKeyword
+		hasWritten = true
+		prevWasKeyword = isKeyword
 	}
 	return sb.String()
 }
@@ -545,7 +559,8 @@ func rawStringToTokens(raw string) []contract.TagToken {
 
 func splitTopLevelPromptTags(raw string) []string {
 	var out []string
-	depth, start := 0, 0
+	depth := 0
+	start := 0
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
 		case '(', '<', '[':

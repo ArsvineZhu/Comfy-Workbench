@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -103,13 +105,58 @@ def is_transient_transport_error(output: str) -> bool:
 
 
 def find_colab_exe() -> str:
+    env_override = os.environ.get("WORKBENCH_COLAB_EXE", "").strip()
+    if env_override and pathlib.Path(env_override).is_file():
+        return env_override
     if found := find_tool("colab"):
         return found
+    py_dir = pathlib.Path(sys.executable).resolve().parent
+    cwd = pathlib.Path.cwd()
+    exe_names = ("colab.exe", "colab.cmd", "colab") if sys.platform == "win32" else ("colab", "colab.exe")
+    search_dirs = (
+        py_dir,
+        py_dir / "Scripts",
+        cwd / ".venv" / "Scripts",
+        cwd / "python" / ".venv" / "Scripts",
+        cwd / "runtime" / "python" / "Scripts",
+        cwd / ".venv" / "bin",
+        cwd / "python" / ".venv" / "bin",
+        cwd / "runtime" / "python" / "bin",
+    )
+    for directory in search_dirs:
+        for exe_name in exe_names:
+            cand = directory / exe_name
+            if cand.is_file():
+                return str(cand)
     raise sdk_adapter.ColabCliError("Install google-colab-cli (`uv sync --extra colab`) or add `colab` to PATH.")
 
 
+_COLAB_CLI_ENTRY = "import sys; from colab_cli.cli import main; sys.exit(main())"
+
+
+def _colab_cmd_prefix() -> list[str]:
+    try:
+        exe = find_colab_exe()
+    except sdk_adapter.ColabCliError:
+        if importlib.util.find_spec("colab_cli") is not None:
+            return [sys.executable, "-u", "-c", _COLAB_CLI_ENTRY]
+        raise
+    low = exe.lower()
+    if (low.endswith((".cmd", ".bat")) or exe == "colab") and importlib.util.find_spec("colab_cli") is not None:
+        return [sys.executable, "-u", "-c", _COLAB_CLI_ENTRY]
+    if low.endswith((".cmd", ".bat")):
+        return ["cmd.exe", "/c", exe]
+    return [exe]
+
+
 def _base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    return {"PYTHONUTF8": "1", **os.environ, **(extra or {})}
+    return {
+        **os.environ,
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        **(extra or {}),
+    }
 
 
 def _run_capture(
@@ -120,11 +167,18 @@ def _run_capture(
     timeout: float | None = None,
     cancel_event: threading.Event | None = None,
     on_output: Callable[[str], None] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    exe, total = find_colab_exe(), max(1, retries + 1)
+    cmd = [*_colab_cmd_prefix(), *args]
+    total = max(1, retries + 1)
     for attempt in range(total):
         res = run_captured_process(
-            [exe, *args], env=_base_env(extra_env), timeout=timeout, cancel_event=cancel_event, on_output=on_output
+            cmd,
+            env=_base_env(extra_env),
+            timeout=timeout,
+            cancel_event=cancel_event,
+            on_output=on_output,
+            on_heartbeat=on_heartbeat,
         )
         if cancel_event is not None and cancel_event.is_set():
             err = sdk_adapter.ColabCliError("Colab command cancelled.")
@@ -134,7 +188,7 @@ def _run_capture(
         if res.returncode in (0, 124) or attempt + 1 >= total or not is_transient_transport_error(combined):
             return res
         time.sleep(min(2.0 * (attempt + 1), 6.0))
-    return subprocess.CompletedProcess([exe, *args], 1, "", "")
+    return subprocess.CompletedProcess(cmd, 1, "", "")
 
 
 def _run_colab_checked(
@@ -165,10 +219,12 @@ def parse_sessions(output: str) -> list[SessionInfo]:
 
 
 def parse_usage(output: str) -> UsageInfo:
-    b, r, a = _BALANCE_RE.search(output), _RATE_RE.search(output), _ASSIGN_RE.search(output)
-    if not (b and r and a):
+    balance_match = _BALANCE_RE.search(output)
+    rate_match = _RATE_RE.search(output)
+    assign_match = _ASSIGN_RE.search(output)
+    if not (balance_match and rate_match and assign_match):
         raise sdk_adapter.ColabCliError(f"Unexpected `colab usage` output:\n{output}")
-    return UsageInfo(float(b.group(1)), float(r.group(1)), int(a.group(1)))
+    return UsageInfo(float(balance_match.group(1)), float(rate_match.group(1)), int(assign_match.group(1)))
 
 
 def classify_create_session_result(returncode: int, output: str, *, args: list[str], gpu: str | None) -> None:
@@ -209,10 +265,22 @@ def create_session(
     retries: int | None = None,
     cancel_event: threading.Event | None = None,
     on_output: Callable[[str], None] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
 ) -> None:
     args = ["new", "-s", name, *(["--gpu", gpu.upper()] if gpu and gpu.upper() != "CPU" else [])]
-    extra = {"COLAB_CLI_ASSIGN_RETRIES": str(retries)} if retries is not None else None
-    res = _run_capture(args, extra_env=extra, timeout=assign_timeout, cancel_event=cancel_event, on_output=on_output)
+    extra: dict[str, str] = {}
+    if retries is not None:
+        extra["COLAB_CLI_ASSIGN_RETRIES"] = str(retries)
+    if "COLAB_CLI_REQUEST_TIMEOUT" not in os.environ:
+        extra["COLAB_CLI_REQUEST_TIMEOUT"] = str(min(60, max(20, int(assign_timeout // 2))))
+    res = _run_capture(
+        args,
+        extra_env=extra or None,
+        timeout=assign_timeout,
+        cancel_event=cancel_event,
+        on_output=on_output,
+        on_heartbeat=on_heartbeat,
+    )
     classify_create_session_result(
         res.returncode, f"{res.stdout or ''}\n{res.stderr or ''}".strip(), args=args, gpu=gpu
     )
@@ -266,7 +334,8 @@ def stop_session_verified(
                 with contextlib.suppress(sdk_adapter.ColabCliError):
                     stop_session(name, query_timeout=query_timeout, cancel_event=cancel_event)
             return
-        ep, is_tracked = matched.endpoint, matched.is_tracked
+        ep = matched.endpoint
+        is_tracked = matched.is_tracked
     if is_tracked and name != UNTRACKED_SESSION_NAME:
         with contextlib.suppress(sdk_adapter.ColabCliError):
             stop_session(name, query_timeout=query_timeout, cancel_event=cancel_event)
@@ -369,9 +438,10 @@ def exec_script(
     max_retries: int = 2,
     stream: bool = True,
     on_output: Callable[[str], None] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[int, str]:
-    exe, tmp_path = find_colab_exe(), None
+    tmp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".py", prefix="comfy_cloud_", delete=False, encoding="utf-8"
@@ -379,7 +449,7 @@ def exec_script(
             tf.write(script_text)
             tmp_path = tf.name
         args = [
-            exe,
+            *_colab_cmd_prefix(),
             "exec",
             "-s",
             name,
@@ -390,7 +460,9 @@ def exec_script(
             tmp_path,
         ]
         for attempt in range(max_retries + 1):
-            lost_conn, stop_ev, watch_done = threading.Event(), threading.Event(), threading.Event()
+            lost_conn = threading.Event()
+            stop_ev = threading.Event()
+            watch_done = threading.Event()
 
             def _on_line(line: str, *, lost: threading.Event = lost_conn, stop: threading.Event = stop_ev) -> None:
                 if stream and on_output is not None:
@@ -420,6 +492,7 @@ def exec_script(
                     timeout=timeout if timeout > 0 else None,
                     cancel_event=stop_ev,
                     on_output=_on_line,
+                    on_heartbeat=on_heartbeat,
                 )
             finally:
                 watch_done.set()
@@ -427,7 +500,8 @@ def exec_script(
                 err = sdk_adapter.ColabCliError("Remote exec cancelled.")
                 err.error_code = "CANCELLED"
                 raise err
-            rc, out = (1 if lost_conn.is_set() else res.returncode), (res.stdout or "") + (res.stderr or "")
+            rc = 1 if lost_conn.is_set() else res.returncode
+            out = (res.stdout or "") + (res.stderr or "")
             ws_lost = "RuntimeError: Connection was lost." in out
             if (rc == 0 and not ws_lost) or rc == 124:
                 return rc, out
@@ -459,7 +533,7 @@ def ssh_run(
     stdin_bytes: bytes | None = None,
     stdin_path: pathlib.Path | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    cmd = [find_colab_exe(), "ssh", "-s", name, "-i", str(identity), "--", remote_cmd]
+    cmd = [*_colab_cmd_prefix(), "ssh", "-s", name, "-i", str(identity), "--", remote_cmd]
     if stdin_path is not None:
         with stdin_path.open("rb") as fh:
             return subprocess.run(cmd, env=_base_env(), stdin=fh, capture_output=True, check=False)

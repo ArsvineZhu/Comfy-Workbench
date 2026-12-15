@@ -1,300 +1,407 @@
 import { useState } from "react";
+import {
+  CheckCircle2,
+  Cloud,
+  Copy,
+  Cpu,
+  Laptop,
+  Link2,
+  Play,
+  PowerOff,
+  RotateCcw,
+  Share2,
+  Square,
+} from "lucide-react";
 import type {
   ComputeInstanceView,
+  ComputeStatusOutput,
   PreflightReport,
 } from "@comfy-workbench/protocol";
-import { CheckCircle2, Cloud, Cpu, Eye, Globe, Plus, Terminal, XCircle } from "lucide-react";
 import { useI18n } from "../../infra/i18n";
-import { Badge, Button, Card, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input } from "../../ui";
-import { formatVramRatio, tx, vramPercent } from "./computeTypes";
+import {
+  ActionTip,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from "../../ui";
+import { formatVramRatio, vramPercent } from "./computeTypes";
 
-interface ComputePreflightHeaderProps {
-  readonly preflight: PreflightReport | undefined;
-  readonly activeId: string;
-  readonly instances: readonly ComputeInstanceView[];
+interface ComputeInstanceCardProps {
+  readonly instance: ComputeInstanceView;
+  readonly isActive: boolean;
+  readonly shareUrl?: string;
   readonly busy: boolean;
-  readonly onSetActive: (payload: {
+  readonly onSetActive: () => void;
+  readonly onReconnectTunnel?: () => void;
+  readonly onCreateShare?: () => void;
+  readonly onReleaseSession?: () => void;
+  readonly onStartLocal?: () => void;
+  readonly onStopLocal?: () => void;
+  readonly onCopyShareUrl?: (url: string) => void;
+}
+
+function ComputeInstanceCard({
+  instance,
+  isActive,
+  shareUrl,
+  busy,
+  onSetActive,
+  onReconnectTunnel,
+  onCreateShare,
+  onReleaseSession,
+  onStartLocal,
+  onStopLocal,
+  onCopyShareUrl,
+}: ComputeInstanceCardProps) {
+  const { t } = useI18n();
+  const isColab = instance.kind === "colab";
+  const vramText = formatVramRatio(instance.vramUsedMib, instance.vramTotalMib);
+  const pct = vramPercent(instance.vramUsedMib, instance.vramTotalMib);
+
+  return (
+    <article
+      className="compute-instance-card"
+      data-active={isActive ? "true" : "false"}
+      data-online={instance.online ? "true" : "false"}
+    >
+      <div className="compute-instance-card__head">
+        <div className="compute-instance-card__title-wrap">
+          <span
+            aria-hidden="true"
+            className={`compute-instance-card__dot ${
+              instance.online ? "compute-instance-card__dot--online" : ""
+            }`}
+          />
+          {isColab ? (
+            <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--geist-blue)]" />
+          ) : (
+            <Laptop className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+          )}
+          <h3 className="compute-instance-card__name">
+            {instance.name || (isColab ? instance.id : t("compute.localTitle"))}
+          </h3>
+          <Badge variant={isColab ? "blue" : "outline"}>
+            {isColab ? t("compute.cloudBadge") : t("compute.localBadge")}
+          </Badge>
+          {isActive ? <Badge variant="green">{t("compute.activeDefaultBadge")}</Badge> : null}
+        </div>
+        <Badge variant={instance.online ? "green" : "outline"}>
+          {instance.online ? t("compute.online") : t("compute.offline")}
+        </Badge>
+      </div>
+
+      <div className="compute-instance-card__meta">
+        {instance.gpuName ? (
+          <span className="compute-instance-card__hw">{instance.gpuName}</span>
+        ) : null}
+        {vramText ? <span className="font-mono text-[var(--fg-muted)]">{vramText}</span> : null}
+        {instance.baseUrl ? (
+          <code className="compute-instance-card__url">{instance.baseUrl}</code>
+        ) : null}
+      </div>
+
+      {instance.vramTotalMib && instance.vramTotalMib > 0 ? (
+        <div className="compute-vram-bar">
+          <div className="compute-vram-bar__fill" style={{ width: `${pct}%` }} />
+        </div>
+      ) : null}
+
+      {shareUrl ? (
+        <div className="compute-instance-card__share">
+          <code className="truncate font-mono text-[var(--fg-primary)]">{shareUrl}</code>
+          {onCopyShareUrl ? (
+            <Button size="sm" variant="secondary" onClick={() => onCopyShareUrl(shareUrl)}>
+              <Copy className="h-3 w-3" />
+              <span>{t("common.copy")}</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="compute-instance-card__actions">
+        {!isActive ? (
+          <Button size="sm" variant="secondary" disabled={busy} onClick={onSetActive}>
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>{t("compute.setAsActive")}</span>
+          </Button>
+        ) : null}
+
+        {isColab ? (
+          <>
+            {onReconnectTunnel ? (
+              <ActionTip text={t("compute.reconnectTunnelTip")}>
+                <Button size="sm" variant="outline" disabled={busy} onClick={onReconnectTunnel}>
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span>{t("compute.reconnectTunnel")}</span>
+                </Button>
+              </ActionTip>
+            ) : null}
+            {onCreateShare ? (
+              <ActionTip text={t("compute.shareLinkTip")}>
+                <Button size="sm" variant="outline" disabled={busy} onClick={onCreateShare}>
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>{t("compute.shareLink")}</span>
+                </Button>
+              </ActionTip>
+            ) : null}
+            {onReleaseSession ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                className="ml-auto"
+                disabled={busy}
+                onClick={onReleaseSession}
+              >
+                <PowerOff className="h-3.5 w-3.5" />
+                <span>{t("compute.releaseSession")}</span>
+              </Button>
+            ) : null}
+          </>
+        ) : (
+          <>
+            {!instance.online && onStartLocal ? (
+              <Button size="sm" variant="primary" disabled={busy} onClick={onStartLocal}>
+                <Play className="h-3.5 w-3.5" />
+                <span>{t("compute.startLocal")}</span>
+              </Button>
+            ) : null}
+            {instance.online && onStopLocal ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                className="ml-auto"
+                disabled={busy}
+                onClick={onStopLocal}
+              >
+                <Square className="h-3.5 w-3.5" />
+                <span>{t("compute.stopLocal")}</span>
+              </Button>
+            ) : null}
+          </>
+        )}
+      </div>
+    </article>
+  );
+}
+
+export interface ComputePreflightHeaderProps {
+  readonly status: ComputeStatusOutput | undefined;
+  readonly preflight: PreflightReport | undefined;
+  readonly shareUrlsBySession: Readonly<Record<string, string>>;
+  readonly extDialogOpen: boolean;
+  readonly busy: boolean;
+  readonly onExtDialogOpenChange: (open: boolean) => void;
+  readonly onSetActive: (input: {
     id: string;
     kind?: string;
     name?: string;
     baseUrl?: string;
   }) => Promise<void>;
+  readonly onReconnectTunnel: (sessionName: string) => void;
+  readonly onCreateShare: (sessionName: string) => void;
+  readonly onReleaseSession: (sessionName: string) => void;
+  readonly onStartLocal: () => void;
+  readonly onStopLocal: () => void;
+  readonly onCopyText: (value: string) => void;
 }
 
 export function ComputePreflightHeader({
+  status,
   preflight,
-  activeId,
-  instances,
+  shareUrlsBySession,
+  extDialogOpen,
   busy,
+  onExtDialogOpenChange,
   onSetActive,
-}: ComputePreflightHeaderProps): React.JSX.Element {
-  const { locale, t } = useI18n();
-  const [externalOpen, setExternalOpen] = useState(false);
-  const [extId, setExtId] = useState("external-lan");
-  const [extName, setExtName] = useState("External ComfyUI");
-  const [extUrl, setExtUrl] = useState("http://127.0.0.1:8188");
+  onReconnectTunnel,
+  onCreateShare,
+  onReleaseSession,
+  onStartLocal,
+  onStopLocal,
+  onCopyText,
+}: ComputePreflightHeaderProps) {
+  const { t } = useI18n();
+  const [extForm, setExtForm] = useState({
+    id: "external-lan",
+    name: "LAN ComfyUI",
+    url: "http://127.0.0.1:8188",
+  });
 
-  const handleRegisterExternal = async () => {
-    if (!extId.trim() || !extUrl.trim()) {
-      return;
-    }
-    await onSetActive({
-      id: extId.trim(),
-      kind: "external",
-      name: extName.trim() || extId.trim(),
-      baseUrl: extUrl.trim(),
-    });
-    setExternalOpen(false);
-  };
+  const instances = status?.instances ?? [];
+  const activeId = status?.activeId ?? "";
 
   return (
-    <div className="space-y-4">
-      <section aria-label={t("compute.overviewTitle")} className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-xs font-semibold">{t("compute.overviewTitle")}</h2>
-            {preflight ? (
-              <Badge variant={preflight.pythonReady && preflight.visionModelsReady ? "green" : "amber"}>
-                {preflight.summaryCode}
-              </Badge>
+    <div className="space-y-3">
+      <div className="compute-preflight-grid text-xs">
+        <div
+          className="compute-preflight-cell"
+          data-ready={preflight?.localGpuAvailable ? "true" : "false"}
+        >
+          <span className="font-semibold">{t("compute.preflightGpu")}</span>
+          <span className="text-[11px] text-[var(--fg-secondary)]">
+            {preflight?.localGpuAvailable
+              ? preflight.driverRelease
+                ? t("compute.preflightDriver", { version: preflight.driverRelease })
+                : t("compute.envReady")
+              : t("compute.offline")}
+          </span>
+        </div>
+
+        <div
+          className="compute-preflight-cell"
+          data-ready={preflight?.pythonReady ? "true" : "false"}
+        >
+          <span className="font-semibold">{t("compute.preflightPython")}</span>
+          <span className="text-[11px] text-[var(--fg-secondary)]">
+            {preflight?.pythonReady ? t("compute.envReady") : t("compute.envPending")}
+          </span>
+        </div>
+
+        <div
+          className="compute-preflight-cell"
+          data-ready={preflight?.visionModelsReady ? "true" : "false"}
+        >
+          <span className="font-semibold">{t("compute.preflightVision")}</span>
+          <span className="text-[11px] text-[var(--fg-secondary)]">
+            {preflight?.visionModelsReady ? t("compute.envReady") : t("compute.envPending")}
+          </span>
+        </div>
+
+        <div className="compute-preflight-cell" data-ready={activeId ? "true" : "false"}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold">{t("compute.activeDefaultBadge")}</span>
+            {activeId ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void onSetActive({ id: "auto", kind: "auto" })}
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>{t("compute.autoSelectActive")}</span>
+              </Button>
             ) : null}
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => setExternalOpen(true)}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{tx(locale, "接入外部 ComfyUI", "Connect External Target")}</span>
-          </Button>
+          <span className="font-mono text-[11px] text-[var(--fg-secondary)]">
+            {activeId || t("instance.auto")}
+          </span>
         </div>
-        <div className="compute-preflight-grid">
-          <div
-            className="compute-preflight-cell"
-            data-ready={preflight?.localGpuAvailable ?? false}
-          >
-            <div className="flex items-center justify-between text-xs font-medium">
-              <span className="inline-flex items-center gap-1.5">
-                <Cpu className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                <span>{tx(locale, "本机 GPU 与驱动", "Local GPU & Driver")}</span>
-              </span>
-              {preflight?.localGpuAvailable ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-              ) : (
-                <XCircle className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-              )}
-            </div>
-            <div className="font-mono text-xs text-[var(--fg-secondary)]">
-              {preflight?.driverRelease
-                ? `${tx(locale, "驱动", "Driver")} ${preflight.driverRelease}`
-                : preflight?.localGpuAvailable
-                  ? tx(locale, "可用", "Available")
-                  : tx(locale, "未检测到 NVIDIA GPU (回退 CPU)", "No discrete GPU (CPU mode)")}
-            </div>
-          </div>
-          <div
-            className="compute-preflight-cell"
-            data-ready={preflight?.pythonReady ?? false}
-          >
-            <div className="flex items-center justify-between text-xs font-medium">
-              <span className="inline-flex items-center gap-1.5">
-                <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                <span>{tx(locale, "Python Worker 运行时", "Python Worker Runtime")}</span>
-              </span>
-              {preflight?.pythonReady ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-              ) : (
-                <XCircle className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-              )}
-            </div>
-            <div className="text-xs text-[var(--fg-secondary)]">
-              {preflight?.pythonReady
-                ? tx(locale, "vision / cv / colab 子进程就绪", "vision / cv / colab workers ready")
-                : tx(locale, "Python 虚拟环境未就绪", "Python worker env missing")}
-            </div>
-          </div>
-          <div
-            className="compute-preflight-cell"
-            data-ready={preflight?.visionModelsReady ?? false}
-          >
-            <div className="flex items-center justify-between text-xs font-medium">
-              <span className="inline-flex items-center gap-1.5">
-                <Eye className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                <span>{tx(locale, "视觉 ONNX 模型库", "Vision ONNX Models")}</span>
-              </span>
-              {preflight?.visionModelsReady ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-              ) : (
-                <XCircle className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-              )}
-            </div>
-            <div className="text-xs text-[var(--fg-secondary)]">
-              {preflight?.visionModelsReady
-                ? tx(locale, "PixAI / U²-Net / Watermark 已验证", "PixAI / U²-Net / Watermark ready")
-                : tx(locale, "部分 ONNX 模型待下载", "ONNX models pending download")}
-            </div>
-          </div>
-          <div
-            className="compute-preflight-cell"
-            data-ready={preflight?.colabAuthed ?? false}
-          >
-            <div className="flex items-center justify-between text-xs font-medium">
-              <span className="inline-flex items-center gap-1.5">
-                <Cloud className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
-                <span>{t("compute.googleAccount")}</span>
-              </span>
-              {preflight?.colabAuthed ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-              ) : (
-                <XCircle className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-              )}
-            </div>
-            <div className="text-xs text-[var(--fg-secondary)]">
-              {preflight?.colabAuthed ? t("compute.authorized") : t("compute.notLoggedIn")}
-            </div>
-          </div>
-        </div>
-      </section>
-      <section className="space-y-2.5">
+      </div>
+
+      <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-xs font-semibold">{t("compute.instancesTitle")}</h2>
-            <Badge variant="outline">{instances.length}</Badge>
-          </div>
-          {activeId ? (
-            <span className="font-mono text-xs text-[var(--fg-secondary)]">
-              {tx(locale, "当前默认目标", "Active Target")}: {activeId}
-            </span>
-          ) : null}
+          <span className="flex items-center gap-1.5 text-xs font-semibold">
+            <Cpu className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
+            <span>{t("compute.instancesTitle")}</span>
+            <Badge variant="outline">
+              {t("compute.instancesCount", { count: instances.length })}
+            </Badge>
+          </span>
         </div>
+
         {instances.length === 0 ? (
-          <Card className="border-dashed p-4 text-xs text-[var(--fg-muted)]">
-            {t("compute.colabEmptyDesc")}
-          </Card>
+          <div className="rounded-xl border border-dashed border-[var(--border-hairline)] p-6 text-center text-xs text-[var(--fg-muted)]">
+            <p className="font-medium text-[var(--fg-secondary)]">{t("compute.colabEmptyTitle")}</p>
+            <p className="mt-1">{t("compute.colabEmptyDesc")}</p>
+          </div>
         ) : (
           <div className="compute-instance-grid">
             {instances.map((inst) => {
               const isActive = inst.active || inst.id === activeId;
-              const vramText = formatVramRatio(inst.vramUsedMib, inst.vramTotalMib);
-              const pct = vramPercent(inst.vramUsedMib, inst.vramTotalMib);
+              const session = (inst.name || inst.id).trim();
               return (
-                <article
+                <ComputeInstanceCard
                   key={inst.id}
-                  className="compute-instance-box"
-                  data-active={isActive}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="compute-dot" data-online={inst.online} />
-                      <strong className="truncate text-xs">{inst.name || inst.id}</strong>
-                      <Badge variant={inst.kind === "colab" ? "blue" : "outline"}>
-                        {inst.kind}
-                      </Badge>
-                      {isActive ? (
-                        <Badge variant="green">{t("compute.activeDefaultBadge")}</Badge>
-                      ) : null}
-                    </div>
-                    <Badge variant={inst.online ? "green" : "outline"}>
-                      {inst.online ? t("compute.online") : t("compute.offline")}
-                    </Badge>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-secondary)]">
-                    <Globe className="h-3 w-3 shrink-0" />
-                    <code className="truncate font-mono">{inst.baseUrl || "—"}</code>
-                    {inst.stageProfile ? (
-                      <Badge variant="outline">profile: {inst.stageProfile}</Badge>
-                    ) : null}
-                    {inst.tunnelState ? (
-                      <Badge variant="blue">tunnel: {inst.tunnelState}</Badge>
-                    ) : null}
-                  </div>
-                  {inst.gpuName || vramText ? (
-                    <div className="space-y-1 text-[11px]">
-                      <div className="flex items-center justify-between text-[var(--fg-secondary)]">
-                        <span>{inst.gpuName ?? "GPU"}</span>
-                        <span className="font-mono">{vramText}</span>
-                      </div>
-                      {inst.vramTotalMib ? (
-                        <div className="compute-vram-bar">
-                          <div className="compute-vram-bar__fill" style={{ width: `${pct}%` }} />
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <div className="flex items-center justify-end gap-2 pt-1">
-                    {!isActive ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() =>
-                          void onSetActive({
-                            id: inst.id,
-                            kind: inst.kind,
-                            name: inst.name,
-                            baseUrl: inst.baseUrl,
-                          })
-                        }
-                      >
-                        {t("compute.setAsActive")}
-                      </Button>
-                    ) : null}
-                  </div>
-                </article>
+                  instance={inst}
+                  isActive={isActive}
+                  shareUrl={shareUrlsBySession[session]}
+                  busy={busy}
+                  onSetActive={() =>
+                    void onSetActive({
+                      id: inst.id,
+                      kind: inst.kind,
+                      name: inst.name,
+                      baseUrl: inst.baseUrl,
+                    })
+                  }
+                  onReconnectTunnel={
+                    inst.kind === "colab" ? () => onReconnectTunnel(session) : undefined
+                  }
+                  onCreateShare={inst.kind === "colab" ? () => onCreateShare(session) : undefined}
+                  onReleaseSession={
+                    inst.kind === "colab" ? () => onReleaseSession(session) : undefined
+                  }
+                  onStartLocal={inst.kind === "local" ? onStartLocal : undefined}
+                  onStopLocal={inst.kind === "local" ? onStopLocal : undefined}
+                  onCopyShareUrl={onCopyText}
+                />
               );
             })}
           </div>
         )}
-      </section>
-      <Dialog open={externalOpen} onOpenChange={setExternalOpen}>
-        <DialogContent className="max-w-md space-y-3">
+      </div>
+
+      <Dialog open={extDialogOpen} onOpenChange={onExtDialogOpenChange}>
+        <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{tx(locale, "接入外部或局域网 ComfyUI 实例", "Register External ComfyUI Target")}</DialogTitle>
-            <DialogDescription>
-              {tx(
-                locale,
-                "绑定已独立启动的 ComfyUI HTTP 端点并将其设为活跃推理目标。",
-                "Bind an externally running ComfyUI endpoint and activate it as the default target.",
-              )}
-            </DialogDescription>
+            <DialogTitle>{t("compute.extConnectTitle")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-2.5 text-xs">
-            <div className="block space-y-1">
-              <span className="text-[var(--fg-secondary)]">ID</span>
+            <div className="space-y-1">
+              <span className="text-[var(--fg-secondary)]">{t("compute.externalId")}</span>
               <Input
-                value={extId}
-                onChange={(e) => setExtId(e.currentTarget.value)}
-                aria-label="External target ID"
+                value={extForm.id}
+                onChange={(e) => {
+                  const id = e.currentTarget.value;
+                  setExtForm((prev) => ({ ...prev, id }));
+                }}
+                aria-label={t("compute.externalId")}
               />
             </div>
-            <div className="block space-y-1">
-              <span className="text-[var(--fg-secondary)]">{tx(locale, "显示名称", "Display Name")}</span>
+            <div className="space-y-1">
+              <span className="text-[var(--fg-secondary)]">{t("compute.externalName")}</span>
               <Input
-                value={extName}
-                onChange={(e) => setExtName(e.currentTarget.value)}
-                aria-label="External target name"
+                value={extForm.name}
+                onChange={(e) => {
+                  const name = e.currentTarget.value;
+                  setExtForm((prev) => ({ ...prev, name }));
+                }}
+                aria-label={t("compute.externalName")}
               />
             </div>
-            <div className="block space-y-1">
-              <span className="text-[var(--fg-secondary)]">Base URL</span>
+            <div className="space-y-1">
+              <span className="text-[var(--fg-secondary)]">{t("compute.baseUrl")}</span>
               <Input
-                value={extUrl}
-                onChange={(e) => setExtUrl(e.currentTarget.value)}
-                aria-label="External target URL"
+                value={extForm.url}
+                onChange={(e) => {
+                  const url = e.currentTarget.value;
+                  setExtForm((prev) => ({ ...prev, url }));
+                }}
+                aria-label={t("compute.baseUrl")}
                 className="font-mono"
               />
             </div>
           </div>
-          <DialogFooter className="flex justify-end gap-2">
-            <Button size="sm" variant="outline" onClick={() => setExternalOpen(false)}>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => onExtDialogOpenChange(false)}>
               {t("common.cancel")}
             </Button>
             <Button
-              size="sm"
               variant="primary"
-              disabled={busy || !extId.trim() || !extUrl.trim()}
-              onClick={() => void handleRegisterExternal()}
+              disabled={busy || !extForm.id.trim() || !extForm.url.trim()}
+              onClick={() => {
+                void onSetActive({
+                  id: extForm.id.trim(),
+                  kind: "external",
+                  name: extForm.name.trim() || extForm.id.trim(),
+                  baseUrl: extForm.url.trim(),
+                }).then(() => onExtDialogOpenChange(false));
+              }}
             >
               {t("compute.setAsActive")}
             </Button>

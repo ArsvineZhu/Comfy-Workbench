@@ -25,7 +25,8 @@ func NewBlobs(dataDir string) (*Blobs, error) {
 	if dataDir == "" {
 		return nil, diag.NewFault(contract.ErrDataDirUnusable, "data directory path is empty", nil)
 	}
-	blobsDir, stagingDir := filepath.Join(dataDir, "assets", "blobs"), filepath.Join(dataDir, "assets", "staging")
+	blobsDir := filepath.Join(dataDir, "assets", "blobs")
+	stagingDir := filepath.Join(dataDir, "assets", "staging")
 	for _, dir := range []string{blobsDir, stagingDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create assets directory", map[string]any{"dir": dir})
@@ -33,12 +34,14 @@ func NewBlobs(dataDir string) (*Blobs, error) {
 	}
 	return &Blobs{blobsDir: blobsDir, stagingDir: stagingDir}, nil
 }
+
 func (b *Blobs) Path(sha256Hex string) (string, error) {
 	if !isValidSHA256Hex(sha256Hex) {
 		return "", diag.NewFault(contract.ErrValidation, "invalid sha256 hex digest", map[string]any{"sha256": sha256Hex})
 	}
 	return filepath.Join(b.blobsDir, sha256Hex[:2], sha256Hex), nil
 }
+
 func stageTempFile(dir, pattern string, r io.Reader, h hash.Hash) (string, int64, error) {
 	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
@@ -57,6 +60,7 @@ func stageTempFile(dir, pattern string, r io.Reader, h hash.Hash) (string, int64
 	}
 	return tmpPath, size, nil
 }
+
 func (b *Blobs) Put(r io.Reader) (string, int64, error) {
 	if r == nil {
 		return "", 0, diag.NewFault(contract.ErrValidation, "nil reader passed to Blobs.Put", nil)
@@ -91,6 +95,7 @@ func (b *Blobs) Put(r io.Reader) (string, int64, error) {
 	syncDir(shardDir)
 	return digest, size, nil
 }
+
 func (b *Blobs) PutFile(srcPath string) (string, int64, error) {
 	f, err := os.Open(srcPath)
 	if err != nil {
@@ -102,6 +107,7 @@ func (b *Blobs) PutFile(srcPath string) (string, int64, error) {
 	defer func() { _ = f.Close() }()
 	return b.Put(f)
 }
+
 func (b *Blobs) Exists(sha256Hex string) bool {
 	p, err := b.Path(sha256Hex)
 	if err != nil {
@@ -110,6 +116,7 @@ func (b *Blobs) Exists(sha256Hex string) bool {
 	st, err := os.Stat(p)
 	return err == nil && !st.IsDir()
 }
+
 func (b *Blobs) Open(sha256Hex string) (io.ReadCloser, error) {
 	p, err := b.Path(sha256Hex)
 	if err != nil {
@@ -121,6 +128,7 @@ func (b *Blobs) Open(sha256Hex string) (io.ReadCloser, error) {
 	}
 	return f, err
 }
+
 func (b *Blobs) Delete(sha256Hex string) error {
 	p, err := b.Path(sha256Hex)
 	if err != nil {
@@ -131,6 +139,7 @@ func (b *Blobs) Delete(sha256Hex string) error {
 	}
 	return nil
 }
+
 func (b *Blobs) ListSHAs() ([]string, error) {
 	shards, err := os.ReadDir(b.blobsDir)
 	if err != nil {
@@ -158,6 +167,7 @@ func (b *Blobs) ListSHAs() ([]string, error) {
 	slices.Sort(out)
 	return out, nil
 }
+
 func CommitBytes(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -174,13 +184,16 @@ func CommitBytes(path string, data []byte) error {
 	syncDir(dir)
 	return nil
 }
+
 func syncDir(dir string) {
 	if f, err := os.Open(dir); err == nil {
 		_ = f.Sync()
 		_ = f.Close()
 	}
 }
+
 func isValidSHA256Hex(s string) bool { return len(s) == sha256HexLen && isLowerHex(s) }
+
 func isLowerHex(s string) bool {
 	for i := range len(s) {
 		if ch := s[i]; (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {

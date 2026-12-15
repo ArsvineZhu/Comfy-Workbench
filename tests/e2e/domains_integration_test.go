@@ -2,6 +2,12 @@ package e2e_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/domain/assets"
+	"comfy-workbench/internal/domain/workflows"
+	"comfy-workbench/internal/host"
+	"comfy-workbench/internal/store"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -20,18 +26,12 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"go.uber.org/goleak"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/domain/assets"
-	"comfy-workbench/internal/domain/workflows"
-	"comfy-workbench/internal/host"
-	"comfy-workbench/internal/store"
 )
 
 func buildE2EPNG(t *testing.T, w, h int, primary, accent color.NRGBA, textComment string) []byte {
 	t.Helper()
-	bg, img := color.NRGBA{R: 242, G: 244, B: 248, A: 255}, image.NewNRGBA(image.Rect(0, 0, w, h))
+	bg := color.NRGBA{R: 242, G: 244, B: 248, A: 255}
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := range h {
 		for x := range w {
 			c := bg
@@ -51,7 +51,8 @@ func buildE2EPNG(t *testing.T, w, h int, primary, accent color.NRGBA, textCommen
 	if textComment == "" {
 		return raw
 	}
-	iendPos, payload := len(raw)-12, append([]byte("parameters\x00"), []byte(textComment)...)
+	iendPos := len(raw) - 12
+	payload := append([]byte("parameters\x00"), []byte(textComment)...)
 	var chunk bytes.Buffer
 	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(payload)))
 	chunk.WriteString("tEXt")
@@ -90,7 +91,8 @@ func expectAPIErrorCode(t *testing.T, err error, want contract.ErrorCode) {
 
 func installVisionONNXShim(t *testing.T) {
 	t.Helper()
-	shimDir, siteCustomize := t.TempDir(), strings.Join([]string{
+	shimDir := t.TempDir()
+	siteCustomize := strings.Join([]string{
 		"import numpy as np", "import workbench_worker.vision.pixai as _pixai", "import workbench_worker.vision.u2net as _u2net", "import workbench_worker.vision.watermark as _wm",
 		"",
 		"class _StubTagger:", "    def __init__(self, *args, **kwargs):", "        self.providers_used = ('CPUExecutionProvider',)", "    def tag(self, image, *, raw_threshold=0.3, general_threshold=0.35):", "        return {", "            'general': {'1girl': 0.96, 'silver_hair': 0.91, 'blue_eyes': 0.89, 'watermark': 0.82},", "            'rating': {'rating:safe': 0.98},", "        }",
@@ -117,7 +119,8 @@ func TestWave2DomainsIntegrationSeamFailClosedNSFWAndPromptPipeline(t *testing.T
 	installVisionONNXShim(t)
 	modRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	mustOK(t, err, err)
-	dataDir, ctx := t.TempDir(), context.Background()
+	dataDir := t.TempDir()
+	ctx := context.Background()
 	h, err := host.Start(ctx, host.Options{DataDir: dataDir, RepoRoot: modRoot, EphemeralSecrets: true})
 	mustOKf(t, err, "host.Start: %v", err)
 	defer func() {
@@ -125,19 +128,24 @@ func TestWave2DomainsIntegrationSeamFailClosedNSFWAndPromptPipeline(t *testing.T
 			t.Fatalf("h.Shutdown: %v", sErr)
 		}
 	}()
-	owner, srcDir := auth.OwnerCaller(), t.TempDir()
-	safeImgPath, safeBytes := filepath.Join(srcDir, "char_sheet.png"), buildE2EPNG(t, 512, 512, color.NRGBA{R: 36, G: 84, B: 196, A: 255}, color.NRGBA{R: 200, G: 42, B: 76, A: 255}, "1girl, solo, blue dress")
+	owner := auth.OwnerCaller()
+	srcDir := t.TempDir()
+	safeImgPath := filepath.Join(srcDir, "char_sheet.png")
+	safeBytes := buildE2EPNG(t, 512, 512, color.NRGBA{R: 36, G: 84, B: 196, A: 255}, color.NRGBA{R: 200, G: 42, B: 76, A: 255}, "1girl, solo, blue dress")
 	mustDo(t, os.WriteFile(safeImgPath, safeBytes, 0o600))
 	imported := dispatchOp[assets.ImportAssetsOutput](t, h, owner, "assets.import", assets.ImportAssetsInput{Path: safeImgPath})
 	failIf(t, len(imported.Items) != 1, "expected 1 imported asset, got %d", len(imported.Items))
 	safeSHA := imported.Items[0].Summary.SHA256
 	_, missingErr := h.Catalog().Dispatch(ctx, owner, "ui", "vision.analyze", json.RawMessage(`{"sha256":"`+safeSHA+`","preferGpu":false}`))
 	expectAPIErrorCode(t, missingErr, contract.ErrModelNotReady)
-	for _, rel := range []string{"pixai-tagger-v1.0/model_fp16.onnx", "pixai-tagger-v1.0/config.json", "u2net/u2net.onnx", "watermark/yolo11.onnx"} {
+	mustDo(t, store.CommitBytes(filepath.Join(dataDir, "models", "vision", filepath.FromSlash("u2net/u2net.onnx")), []byte("stub")))
+	partialOut := dispatchOp[contract.VisionAnalyzeOutput](t, h, owner, "vision.analyze", contract.VisionAnalyzeInput{SHA256: safeSHA, PreferGPU: false})
+	failIf(t, !partialOut.HasMask || !slices.Contains(partialOut.SkippedSteps, "pixai") || !slices.Contains(partialOut.SkippedSteps, "watermark"), "expected partial analysis with skippedSteps, got %+v", partialOut)
+	for _, rel := range []string{"pixai-tagger-v1.0/model_fp16.onnx", "pixai-tagger-v1.0/config.json", "watermark/yolo11.onnx"} {
 		mustDo(t, store.CommitBytes(filepath.Join(dataDir, "models", "vision", filepath.FromSlash(rel)), []byte("stub")))
 	}
-	anOut := dispatchOp[contract.VisionAnalyzeOutput](t, h, owner, "vision.analyze", contract.VisionAnalyzeInput{SHA256: safeSHA, PreferGPU: false})
-	failIf(t, !anOut.HasMask || len(anOut.AutoTags) < 3 || len(anOut.Palettes) < 2, "unexpected vision.analyze output: %+v", anOut)
+	anOut := dispatchOp[contract.VisionAnalyzeOutput](t, h, owner, "vision.analyze", contract.VisionAnalyzeInput{SHA256: safeSHA, PreferGPU: false, Force: true})
+	failIf(t, !anOut.HasMask || len(anOut.AutoTags) < 3 || len(anOut.Palettes) < 2 || len(anOut.SkippedSteps) != 0 || len(anOut.WatermarkCandidates) != 1 || len(anOut.CharacterColors) == 0 || anOut.Safety.Level != contract.SafetySafe, "unexpected vision.analyze output: %+v", anOut)
 	wmDet := dispatchOp[contract.VisionWatermarkView](t, h, owner, "vision.watermarks.detect", contract.VisionWatermarkDetectInput{SHA256: safeSHA})
 	failIf(t, len(wmDet.Candidates) != 1, "expected 1 watermark candidate, got %+v", wmDet)
 	confirmedBox := []contract.WatermarkRect{{X: 0.75, Y: 0.75, W: 0.20, H: 0.20, Confidence: 0.99}}
@@ -229,7 +237,8 @@ func TestWave2DomainsIntegrationSeamFailClosedNSFWAndPromptPipeline(t *testing.T
 	}
 	failIf(t, strings.Contains(compiled.DisplayPositive, "nipples") || !strings.Contains(compiled.DisplayPositive, "•••"), "expected DisplayPositive NSFW redaction, got %q", compiled.DisplayPositive)
 	failIf(t, !strings.Contains(compiled.Negative, "nude") || strings.Contains(compiled.DisplayNegative, "nude") || !strings.Contains(compiled.DisplayNegative, "•••"), "expected DisplayNegative NSFW redaction while preserving execution Negative, got raw=%q display=%q", compiled.Negative, compiled.DisplayNegative)
-	expImgPath, expBytes := filepath.Join(srcDir, "explicit_sample.png"), buildE2EPNG(t, 256, 256, color.NRGBA{R: 90, G: 50, B: 60, A: 255}, color.NRGBA{R: 120, G: 70, B: 80, A: 255}, "1girl, nude, nipples, uncensored")
+	expImgPath := filepath.Join(srcDir, "explicit_sample.png")
+	expBytes := buildE2EPNG(t, 256, 256, color.NRGBA{R: 90, G: 50, B: 60, A: 255}, color.NRGBA{R: 120, G: 70, B: 80, A: 255}, "1girl, nude, nipples, uncensored")
 	mustDo(t, os.WriteFile(expImgPath, expBytes, 0o600))
 	expImported := dispatchOp[assets.ImportAssetsOutput](t, h, owner, "assets.import", assets.ImportAssetsInput{Path: expImgPath})
 	expSHA := expImported.Items[0].Summary.SHA256
@@ -300,30 +309,35 @@ func mustOK(t testing.TB, err error, args ...any) {
 		t.Fatal(append([]any{err}, args...)...)
 	}
 }
+
 func mustOKf(t testing.TB, err error, format string, args ...any) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, args...)
 	}
 }
+
 func mustDo(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
 func mustDoFmt(t testing.TB, err error, format string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf(format, err)
 	}
 }
+
 func failIf(t testing.TB, cond bool, format string, args ...any) {
 	t.Helper()
 	if cond {
 		t.Fatalf(format, args...)
 	}
 }
+
 func failIfMsg(t testing.TB, cond bool, args ...any) {
 	t.Helper()
 	if cond {

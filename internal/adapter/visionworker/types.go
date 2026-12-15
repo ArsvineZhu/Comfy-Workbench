@@ -15,6 +15,7 @@ type Options struct {
 	StderrLimit   int
 	RPCTimeout    time.Duration
 }
+
 type TagRequest struct {
 	ImagePath        string  `json:"imagePath"`
 	ModelPath        string  `json:"modelPath"`
@@ -26,21 +27,25 @@ type TagRequest struct {
 	PreferGPU        bool    `json:"preferGpu"`
 	AllowDirectML    bool    `json:"allowDirectml"`
 }
+
 type TagResult struct {
 	Categories    map[string]map[string]float64 `json:"categories"`
 	ProvidersUsed []string                      `json:"providersUsed"`
 }
+
 type SubjectMaskRequest struct {
 	ImagePath      string `json:"imagePath"`
 	ModelPath      string `json:"modelPath"`
 	OutputMaskPath string `json:"outputMaskPath"`
 	InputSide      *int   `json:"inputSide,omitempty"`
 }
+
 type SubjectMaskResult struct {
 	OutputMaskPath string `json:"outputMaskPath"`
 	Width          int    `json:"width"`
 	Height         int    `json:"height"`
 }
+
 type DetectWatermarksRequest struct {
 	ImagePath     string   `json:"imagePath"`
 	ModelPath     string   `json:"modelPath"`
@@ -52,6 +57,7 @@ type DetectWatermarksRequest struct {
 	PreferGPU     bool     `json:"preferGpu"`
 	AllowDirectML bool     `json:"allowDirectml"`
 }
+
 type WatermarkBox struct {
 	X          float64 `json:"x"`
 	Y          float64 `json:"y"`
@@ -59,16 +65,19 @@ type WatermarkBox struct {
 	H          float64 `json:"h"`
 	Confidence float64 `json:"confidence"`
 }
+
 type DetectWatermarksResult struct {
 	Boxes         []WatermarkBox `json:"boxes"`
 	ProvidersUsed []string       `json:"providersUsed"`
 }
+
 type OklabRequest struct {
 	ImagePath  string  `json:"imagePath"`
 	MaskPath   *string `json:"maskPath,omitempty"`
 	Threshold  float64 `json:"threshold"`
 	ColorCount int     `json:"colorCount"`
 }
+
 type OklabSwatch struct {
 	Hex      string  `json:"hex"`
 	R        int     `json:"r"`
@@ -76,6 +85,7 @@ type OklabSwatch struct {
 	B        int     `json:"b"`
 	Fraction float64 `json:"fraction"`
 }
+
 type OklabResult struct {
 	IsSubject          bool          `json:"isSubject"`
 	Coverage           float64       `json:"coverage"`
@@ -85,6 +95,7 @@ type OklabResult struct {
 	SelectedAverageHex string        `json:"selectedAverageHex"`
 	Swatches           []OklabSwatch `json:"swatches"`
 }
+
 type CharacterColorsRequest struct {
 	ImagePath       string  `json:"imagePath"`
 	MaxColors       int     `json:"maxColors"`

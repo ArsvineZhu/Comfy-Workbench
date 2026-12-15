@@ -1,0 +1,175 @@
+@layer components {
+  .safe-media {
+    position: relative;
+    overflow: hidden;
+  }
+  .safe-media__content--blur {
+    filter: blur(var(--nsfw-blur, 14px)) saturate(0.75);
+    transform: scale(1.06);
+  }
+  .safe-media[data-safety-mode="blur"][data-safety-presentation="compact"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: rgb(12 14 18 / 26%);
+    pointer-events: none;
+  }
+  .safe-media__content--blackout {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .safe-media__blackout {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    min-height: 5rem;
+    background: #0c0e12;
+  }
+
+  .safe-media__badge {
+    position: absolute;
+    inset: auto auto 0.375rem 0.375rem;
+    z-index: 10;
+    border-radius: 0.25rem;
+    background: rgb(0 0 0 / 76%);
+    padding: 0.125rem 0.375rem;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    pointer-events: none;
+  }
+
+  .safe-media__toggle--tile {
+    position: absolute;
+    inset: auto 0.375rem 0.375rem auto;
+    z-index: 20;
+    display: inline-flex;
+    width: 1.5rem;
+    height: 1.5rem;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgb(255 255 255 / 18%);
+    border-radius: 9999px;
+    background: rgb(0 0 0 / 74%);
+    color: #fff;
+    opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
+    transition: opacity 150ms ease;
+  }
+
+  .safe-media:is(:hover, :focus-within) .safe-media__toggle--tile {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .safe-media__toggle--stage {
+    position: absolute;
+    inset: auto 0.625rem 0.625rem auto;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 9999px;
+    background: var(--glass-bg);
+    backdrop-filter: blur(8px);
+    padding: 0.25rem 0.625rem;
+    color: var(--fg-primary);
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .safe-media__top-right {
+    position: absolute;
+    inset: 0.5rem 0.5rem auto auto;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    padding: 0.125rem;
+    background: var(--glass-bg);
+    backdrop-filter: blur(8px);
+  }
+
+  .safe-media__notice {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 1rem;
+    color: var(--fg-primary);
+    text-align: center;
+  }
+
+  .safe-media__notice--blur {
+    background: color-mix(in srgb, var(--bg-surface) 70%, transparent);
+    backdrop-filter: blur(8px);
+  }
+  .safe-media__notice--blackout {
+    background: #0c0e12;
+  }
+
+  .nsfw-shield__button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 1.75rem;
+    padding-inline: 0.625rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 9999px;
+    background: var(--bg-elevated);
+    color: var(--fg-primary);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .nsfw-shield__button[aria-pressed="true"] {
+    border-color: color-mix(in oklab, var(--geist-amber) 40%, transparent);
+    background: var(--geist-amber-soft);
+    color: var(--geist-amber);
+  }
+
+  .media-lightbox {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    color: #f5f5f7;
+  }
+
+  .media-lightbox__bar {
+    display: flex;
+    min-height: 3rem;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.375rem 3rem 0.375rem 1rem;
+    border-bottom: 1px solid rgb(255 255 255 / 10%);
+    background: rgb(10 12 16 / 84%);
+  }
+
+  .media-lightbox__viewport {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    container-type: size;
+  }
+  .media-lightbox__canvas {
+    display: grid;
+    min-height: 100%;
+    width: max-content;
+    min-width: 100%;
+    place-items: center;
+    padding: 1rem;
+  }
+}

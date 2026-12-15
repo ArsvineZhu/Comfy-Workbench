@@ -7,7 +7,6 @@ import (
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	"context"
-	"golang.org/x/sys/windows"
 	"io"
 	"os"
 	"os/exec"
@@ -15,6 +14,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type Proc struct {
@@ -34,7 +35,9 @@ func StartProc(ctx context.Context, spec ProcSpec) (*Proc, error) {
 		return nil, diag.NewFault(contract.ErrValidation, "process path is empty", nil)
 	}
 	cmd := exec.Command(spec.Path, spec.Args...)
-	cmd.Dir, cmd.SysProcAttr = spec.Dir, &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.Dir = spec.Dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.WaitDelay = max(cmp.Or(spec.Grace, 2*time.Second), 2*time.Second)
 	if len(spec.Env) > 0 {
 		cmd.Env = append(os.Environ(), spec.Env...)
 	}
@@ -72,9 +75,17 @@ func StartProc(ctx context.Context, spec ProcSpec) (*Proc, error) {
 		return nil, diag.Wrap(err, contract.ErrWorkerUnavailable, "failed to start process", map[string]any{"path": spec.Path})
 	}
 	if job != 0 {
-		if procHandle, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); err == nil {
-			_ = windows.AssignProcessToJobObject(job, procHandle)
+		procHandle, openErr := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+		if openErr != nil {
+			_ = windows.CloseHandle(job)
+			job = 0
+		} else {
+			assignErr := windows.AssignProcessToJobObject(job, procHandle)
 			_ = windows.CloseHandle(procHandle)
+			if assignErr != nil {
+				_ = windows.CloseHandle(job)
+				job = 0
+			}
 		}
 	}
 	p := &Proc{cmd: cmd, pid: cmd.Process.Pid, stdin: stdinPipe, stdout: stdoutPipe, stderr: ring, job: job, done: make(chan struct{})}
@@ -95,6 +106,7 @@ func StartProc(ctx context.Context, spec ProcSpec) (*Proc, error) {
 	}
 	return p, nil
 }
+
 func (p *Proc) closeJob() {
 	p.killMu.Lock()
 	if p.job != 0 {
@@ -103,6 +115,7 @@ func (p *Proc) closeJob() {
 	}
 	p.killMu.Unlock()
 }
+
 func (p *Proc) terminateJob(grace time.Duration) {
 	if p.stdin != nil {
 		_ = p.stdin.Close()
@@ -126,10 +139,17 @@ func (p *Proc) terminateJob(grace time.Duration) {
 		_ = p.cmd.Process.Kill()
 	}
 }
-func (p *Proc) PID() int              { return p.pid }
+
+func (p *Proc) PID() int { return p.pid }
+
 func (p *Proc) Stdin() io.WriteCloser { return p.stdin }
+
 func (p *Proc) Stdout() io.ReadCloser { return p.stdout }
-func (p *Proc) Stderr() string        { return diag.RedactString(p.stderr.String()) }
+
+func (p *Proc) Stderr() string { return diag.RedactString(p.stderr.String()) }
+
 func (p *Proc) Done() <-chan struct{} { return p.done }
-func (p *Proc) Kill()                 { p.terminateJob(0) }
-func (p *Proc) Wait() error           { <-p.Done(); return p.waitErr }
+
+func (p *Proc) Kill() { p.terminateJob(0) }
+
+func (p *Proc) Wait() error { <-p.Done(); return p.waitErr }

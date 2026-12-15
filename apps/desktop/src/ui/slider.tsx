@@ -1,6 +1,7 @@
 import { useEffect, useRef, type CSSProperties } from "react";
-import { GlassHandle } from "./GlassSurface";
+import { GlassHandle } from "./liquidGlass/GlassHandle";
 import { cn } from "./utils";
+import "@/styles/ui/slider.css";
 
 export interface SliderProps {
   value: number;
@@ -78,7 +79,7 @@ export function Slider({
         onPointerCancel={onPointerCancel}
       />
       <span className="ui-slider__thumb" aria-hidden="true">
-        <GlassHandle controlRef={inputRef} disabled={disabled} radius={8} slider />
+        <GlassHandle controlRef={inputRef} disabled={disabled} radius={8} cornerK={1.15} slider />
       </span>
     </div>
   );

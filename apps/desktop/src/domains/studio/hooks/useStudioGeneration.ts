@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  ComputeInstanceView, ControlField, JobProgress, JobView, PreviewCompileOutput, PromptBasePreset,
-  PromptCollection, PromptScene, RunOutputItem, RunView, WorkflowSummary,
+  ComputeInstanceView,
+  ControlField,
+  JobProgress,
+  JobView,
+  PreviewCompileOutput,
+  PromptBasePreset,
+  PromptCollection,
+  PromptScene,
+  RunOutputItem,
+  RunView,
+  WorkflowSummary,
 } from "@comfy-workbench/protocol";
-import { callOp, mediaUrl, subscribeEvents } from "../../../infra/ipc";
-import { formatWorkbenchErrorMessage } from "../model/studioText";
+import { callOp, subscribeEvents } from "../../../infra/ipc";
+import { formatWorkbenchErrorMessage, resolveLivePreviewUrl } from "../model/studioText";
 import {
-  findWorkflowControl, resolveEffectiveInputAssets, resolveMergedOverridesForSubmit,
+  findWorkflowControl,
+  resolveEffectiveInputAssets,
+  resolveMergedOverridesForSubmit,
 } from "../model/workflowBindings";
 
 export interface StudioNodeFailure {
@@ -24,7 +35,8 @@ function parseNodeFailureFromRecord(raw: unknown): StudioNodeFailure | null {
   const nodeId = typeof obj["nodeId"] === "string" ? obj["nodeId"] : undefined;
   const nodeType = typeof obj["nodeType"] === "string" ? obj["nodeType"] : undefined;
   const exceptionType = typeof obj["exceptionType"] === "string" ? obj["exceptionType"] : undefined;
-  const exceptionMessage = typeof obj["exceptionMessage"] === "string" ? obj["exceptionMessage"] : undefined;
+  const exceptionMessage =
+    typeof obj["exceptionMessage"] === "string" ? obj["exceptionMessage"] : undefined;
   const promptId = typeof obj["promptId"] === "string" ? obj["promptId"] : undefined;
   const traceback = Array.isArray(obj["traceback"])
     ? obj["traceback"].filter((line): line is string => typeof line === "string")
@@ -105,7 +117,9 @@ async function fetchStudioCatalogSnapshot(): Promise<StudioCatalogSnapshot> {
     loraChoices: [...loras].sort(),
     ...(computeRes.status === "fulfilled"
       ? {
-          computeInstances: Array.isArray(computeRes.value?.instances) ? computeRes.value.instances : [],
+          computeInstances: Array.isArray(computeRes.value?.instances)
+            ? computeRes.value.instances
+            : [],
           activeComputeId: computeRes.value?.activeId ?? "",
         }
       : {}),
@@ -144,9 +158,10 @@ export function useStudioGeneration(options: {
   scene: PromptScene | null;
   preset: PromptBasePreset | null;
   compiled: PreviewCompileOutput;
+  workflowMissingMessage: string;
   onNotify: (message: string, tone?: "default" | "error") => void;
 }) {
-  const { collection, scene, preset, compiled, onNotify } = options;
+  const { collection, scene, preset, compiled, workflowMissingMessage, onNotify } = options;
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
 
@@ -175,7 +190,14 @@ export function useStudioGeneration(options: {
     lastNodeFailure: null,
   });
 
-  const { workflows, controlsByWorkflow, checkpointChoices, loraChoices, computeInstances, activeComputeId } = catalog;
+  const {
+    workflows,
+    controlsByWorkflow,
+    checkpointChoices,
+    loraChoices,
+    computeInstances,
+    activeComputeId,
+  } = catalog;
   const { selectedWorkflowOverride, randomSeed, pinnedSeed, batchCount } = runParams;
   const {
     submitting,
@@ -236,17 +258,24 @@ export function useStudioGeneration(options: {
       if (!name) return [];
       const cached = controlsByWorkflow[name];
       if (cached) return cached;
-      const detail = await callOp("workflows.detail", { name });
-      setCatalog((prev) => ({
-        ...prev,
-        controlsByWorkflow: { ...prev.controlsByWorkflow, [name]: detail.controls },
-      }));
-      return detail.controls;
+      try {
+        const detail = await callOp("workflows.detail", { name });
+        const list = Array.isArray(detail?.controls) ? detail.controls : [];
+        setCatalog((prev) => ({
+          ...prev,
+          controlsByWorkflow: { ...prev.controlsByWorkflow, [name]: list },
+        }));
+        return list;
+      } catch {
+        return [];
+      }
     },
     [controlsByWorkflow],
   );
 
-  const hasControlsForActive = Boolean(effectiveWorkflowName && controlsByWorkflow[effectiveWorkflowName]);
+  const hasControlsForActive = Boolean(
+    effectiveWorkflowName && controlsByWorkflow[effectiveWorkflowName],
+  );
 
   useEffect(() => {
     if (!effectiveWorkflowName || hasControlsForActive) return;
@@ -254,9 +283,13 @@ export function useStudioGeneration(options: {
     void callOp("workflows.detail", { name: effectiveWorkflowName })
       .then((detail) => {
         if (!cancelled) {
+          const list = Array.isArray(detail?.controls) ? detail.controls : [];
           setCatalog((prev) => ({
             ...prev,
-            controlsByWorkflow: { ...prev.controlsByWorkflow, [effectiveWorkflowName]: detail.controls },
+            controlsByWorkflow: {
+              ...prev.controlsByWorkflow,
+              [effectiveWorkflowName]: list,
+            },
           }));
         }
       })
@@ -267,27 +300,32 @@ export function useStudioGeneration(options: {
   }, [effectiveWorkflowName, hasControlsForActive]);
 
   const controls = useMemo(
-    () => (effectiveWorkflowName ? controlsByWorkflow[effectiveWorkflowName] ?? [] : []),
+    () => (effectiveWorkflowName ? (controlsByWorkflow[effectiveWorkflowName] ?? []) : []),
     [controlsByWorkflow, effectiveWorkflowName],
   );
 
-  const fetchAndApplyRunSnapshot = useCallback(async (submissionId: string, terminalJob?: JobView) => {
-    try {
-      const run = await callOp("runs.get", { submissionId });
-      const failure = extractJobNodeFailure(terminalJob ?? null, run);
-      const isTerminalRun = run.state === "succeeded" || run.state === "failed" || run.state === "cancelled";
-      setExecution((prev) => ({
-        ...prev,
-        latestRun: run,
-        ...(failure ? { lastNodeFailure: failure } : {}),
-        ...(isTerminalRun && activeSubIdRef.current === submissionId
-          ? { activeSubmissionId: null, liveProgress: null, livePreviewSha: null }
-          : {}),
-      }));
-    } catch {
-      // Run record may have been deleted.
-    }
-  }, []);
+  const fetchAndApplyRunSnapshot = useCallback(
+    async (submissionId: string, terminalJob?: JobView) => {
+      try {
+        const run = await callOp("runs.get", { submissionId });
+        if (!run || typeof run.submissionId !== "string") return;
+        const failure = extractJobNodeFailure(terminalJob ?? null, run);
+        const isTerminalRun =
+          run.state === "succeeded" || run.state === "failed" || run.state === "cancelled";
+        setExecution((prev) => ({
+          ...prev,
+          latestRun: run,
+          ...(failure ? { lastNodeFailure: failure } : {}),
+          ...(isTerminalRun && activeSubIdRef.current === submissionId
+            ? { activeSubmissionId: null, liveProgress: null, livePreviewSha: null }
+            : {}),
+        }));
+      } catch {
+        // Run record may have been deleted.
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     return subscribeEvents((ev) => {
@@ -296,8 +334,8 @@ export function useStudioGeneration(options: {
           .then((res) => {
             setCatalog((prev) => ({
               ...prev,
-              computeInstances: res.instances,
-              activeComputeId: res.activeId,
+              computeInstances: Array.isArray(res?.instances) ? res.instances : [],
+              activeComputeId: res?.activeId ?? "",
             }));
           })
           .catch(() => undefined);
@@ -325,7 +363,8 @@ export function useStudioGeneration(options: {
           job.status === "failed" ||
           job.status === "cancelled" ||
           job.status === "interrupted";
-        const nodeFail = isTerminal && job.status === "failed" ? extractJobNodeFailure(job, null) : null;
+        const nodeFail =
+          isTerminal && job.status === "failed" ? extractJobNodeFailure(job, null) : null;
         const clearActiveBatch = Boolean(
           isTerminal && activeBatchIdRef.current && resId === activeBatchIdRef.current,
         );
@@ -364,7 +403,7 @@ export function useStudioGeneration(options: {
 
   const submitSingleOrQuickSweep = useCallback(async () => {
     if (!effectiveWorkflowName) {
-      onNotifyRef.current("Select a workflow before generating.", "error");
+      onNotifyRef.current(workflowMissingMessage, "error");
       return null;
     }
     setExecution((prev) => ({
@@ -379,8 +418,8 @@ export function useStudioGeneration(options: {
       const inputAssets = resolveEffectiveInputAssets(collection, scene, controls);
       const title =
         collection && scene
-          ? `${collection.title} / ${scene.title}`
-          : collection?.title ?? effectiveWorkflowName;
+          ? `${collection.title} · ${scene.title}`
+          : (collection?.title ?? effectiveWorkflowName);
       let explicitSeed: number | undefined;
       if (!randomSeed) {
         if (pinnedSeed !== null) {
@@ -388,7 +427,9 @@ export function useStudioGeneration(options: {
         } else {
           const seedCtrl = findWorkflowControl(controls, "seed");
           const rawSeed = seedCtrl ? compiled.effectiveControls[seedCtrl.key] : undefined;
-          if (typeof rawSeed === "number" && Number.isFinite(rawSeed)) explicitSeed = Math.trunc(rawSeed);
+          if (typeof rawSeed === "number" && Number.isFinite(rawSeed)) {
+            explicitSeed = Math.trunc(rawSeed);
+          }
         }
       }
       if (batchCount > 1) {
@@ -444,6 +485,7 @@ export function useStudioGeneration(options: {
     preset,
     randomSeed,
     scene,
+    workflowMissingMessage,
   ]);
 
   const cancelActiveGeneration = useCallback(async () => {
@@ -474,11 +516,14 @@ export function useStudioGeneration(options: {
   }, [activeBatchId, activeSubmissionId]);
 
   const completedOutputs = useMemo(
-    () => (latestRun ? orderOutputs(latestRun.outputs).filter((o) => Boolean(o.assetSha256)) : []),
+    () =>
+      latestRun && Array.isArray(latestRun.outputs)
+        ? orderOutputs(latestRun.outputs).filter((o) => Boolean(o.assetSha256))
+        : [],
     [latestRun],
   );
   const livePreviewUrl = useMemo(
-    () => (livePreviewSha ? mediaUrl("blob", livePreviewSha) : null),
+    () => resolveLivePreviewUrl(livePreviewSha, "blob"),
     [livePreviewSha],
   );
   const activeComputeTarget = useMemo(
@@ -490,8 +535,8 @@ export function useStudioGeneration(options: {
   );
   const isRunning = Boolean(
     activeSubmissionId ||
-      activeBatchId ||
-      (liveJob && (liveJob.status === "running" || liveJob.status === "queued")),
+    activeBatchId ||
+    (liveJob && (liveJob.status === "running" || liveJob.status === "queued")),
   );
 
   return {

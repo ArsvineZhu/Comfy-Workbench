@@ -2,6 +2,9 @@ package domains_core_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/domain/models"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,10 +20,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/domain/models"
 )
 
 type hfRewriteTransport struct {
@@ -63,7 +62,8 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 	}))
 	defer srv.Close()
 	srvURL, _ := url.Parse(srv.URL)
-	env, owner := newTestEnv(t, &http.Client{Transport: &hfRewriteTransport{target: srvURL, base: srv.Client().Transport}, Timeout: 10 * time.Second}), auth.OwnerCaller()
+	env := newTestEnv(t, &http.Client{Transport: &hfRewriteTransport{target: srvURL, base: srv.Client().Transport}, Timeout: 10 * time.Second})
+	owner := auth.OwnerCaller()
 	profs := callOp[models.StageProfilesOutput](t, env.cat, owner, "models.stageProfiles", nil)
 	for _, req := range []string{"minimal", "standard", "full", "noobai-vpred"} {
 		if !slices.ContainsFunc(profs.Profiles, func(p contract.StageProfileView) bool { return p.Name == req }) {
@@ -113,6 +113,42 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 	badEntry, err := env.models.GetModel(context.Background(), "hf_corrupt_lora")
 	must(t, err)
 	failIf(t, badEntry.Spec.Installed || badEntry.Spec.Verified, "corrupt model entry must not be marked installed or verified: %+v", badEntry)
+}
+
+func TestVisionSpecsDiskSizeBackfillAndDownloadDedup(t *testing.T) {
+	gate := make(chan struct{})
+	payload := bytes.Repeat([]byte("MODEL_WEIGHTS_"), 64)
+	sum := sha256.Sum256(payload)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-gate
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	srvURL, _ := url.Parse(srv.URL)
+	env := newTestEnv(t, &http.Client{Transport: &hfRewriteTransport{target: srvURL, base: srv.Client().Transport}, Timeout: 10 * time.Second})
+	owner := auth.OwnerCaller()
+
+	u2Path := filepath.Join(env.dir, "models", "vision", "u2net", "u2net.onnx")
+	must(t, os.MkdirAll(filepath.Dir(u2Path), 0o700))
+	must(t, os.WriteFile(u2Path, bytes.Repeat([]byte("u"), 1234), 0o600))
+	specs := callOp[models.VisionSpecsOutput](t, env.cat, owner, "models.visionSpecs", nil)
+	idx := slices.IndexFunc(specs.Specs, func(s contract.VisionModelSpec) bool { return s.Key == "u2net" })
+	failIf(t, idx < 0 || !specs.Specs[idx].Installed || specs.Specs[idx].SizeBytes != 1234, "expected u2net disk size backfill & installed=true, got %+v", specs.Specs)
+
+	_ = callOp[contract.ModelEntry](t, env.cat, owner, "models.upsert", models.UpsertModelInput{
+		Spec: contract.ModelSpec{
+			ID: "dedup_lora", Dest: "models/loras", SaveAs: "dedup_lora.safetensors", Source: "hf",
+			Group: "extra_loras", Tier: contract.TierOptionalExtra,
+			URL: "https://huggingface.co/test-org/model/resolve/main/dedup.safetensors", Bytes: int64(len(payload)), SHA256: hex.EncodeToString(sum[:]),
+		},
+	})
+	first := callOp[contract.JobView](t, env.cat, owner, "models.download", contract.ModelDownloadPayload{ID: "dedup_lora"})
+	second := callOp[contract.JobView](t, env.cat, owner, "models.download", contract.ModelDownloadPayload{ID: "dedup_lora"})
+	close(gate)
+	failIf(t, second.ID != first.ID, "expected duplicate active download to return existing job %s, got %s", first.ID, second.ID)
+	final := waitForJobTerminal(t, env, first.ID)
+	failIf(t, final.Status != contract.JobSucceeded, "expected dedup download to succeed, got %s", final.Status)
 }
 
 func waitForJobTerminal(t *testing.T, env *testEnv, id contract.JobID) contract.JobView {

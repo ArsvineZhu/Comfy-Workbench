@@ -2,6 +2,17 @@ package domains_core_test
 
 import (
 	"bytes"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/catalog"
+	"comfy-workbench/internal/config"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/domain/assets"
+	"comfy-workbench/internal/domain/dictionary"
+	"comfy-workbench/internal/domain/models"
+	"comfy-workbench/internal/external"
+	"comfy-workbench/internal/store"
+	"comfy-workbench/internal/work"
 	"compress/zlib"
 	"context"
 	"encoding/binary"
@@ -14,18 +25,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"comfy-workbench/internal/auth"
-	"comfy-workbench/internal/catalog"
-	"comfy-workbench/internal/config"
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/domain/assets"
-	"comfy-workbench/internal/domain/dictionary"
-	"comfy-workbench/internal/domain/models"
-	"comfy-workbench/internal/external"
-	"comfy-workbench/internal/store"
-	"comfy-workbench/internal/work"
 )
 
 type testEnv struct {
@@ -84,6 +83,10 @@ func (s *stubSafetyEvaluator) MediaPolicyBlocked(_ context.Context, sha string) 
 	return v.Level != contract.SafetySafe, v, nil
 }
 
+func (s *stubSafetyEvaluator) EnqueueSafetyScan(_ context.Context, _ string, _ string) error {
+	return s.failErr
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	mustOK(t, err, err)
@@ -111,7 +114,8 @@ func newTestEnv(t *testing.T, httpClient *http.Client) *testEnv {
 	if httpClient == nil {
 		httpClient = external.NewHTTP(external.PolicyExternal, external.HTTPOptions{RequestTimeout: 10 * time.Second})
 	}
-	secrets, safety := map[string]string{"huggingface.token": "hf_unit_test_token"}, &stubSafetyEvaluator{views: map[string]contract.SafetyView{}, blocked: map[string]bool{}}
+	secrets := map[string]string{"huggingface.token": "hf_unit_test_token"}
+	safety := &stubSafetyEvaluator{views: map[string]contract.SafetyView{}, blocked: map[string]bool{}}
 	dictSvc, err := dictionary.New(db, eng, cfg, dir, repoRoot)
 	must(t, err)
 	modelsSvc, err := models.New(db, eng, cfg, httpClient, models.SecretReaderFunc(func(k string) (string, error) {

@@ -43,10 +43,12 @@ const (
 )
 
 type InteractivePrompt struct {
-	PromptID string `json:"promptId"`
-	Title    string `json:"title"`
-	Message  string `json:"message"`
-	Secret   bool   `json:"secret"`
+	PromptID    string `json:"promptId"`
+	Title       string `json:"title"`
+	Message     string `json:"message"`
+	Secret      bool   `json:"secret"`
+	ConfirmOnly bool   `json:"confirmOnly,omitempty"`
+	URL         string `json:"url,omitempty"`
 }
 
 type JobProgress struct {

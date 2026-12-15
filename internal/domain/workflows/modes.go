@@ -1,6 +1,8 @@
 package workflows
 
 import (
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -9,9 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 //go:embed spec/*.json
@@ -20,18 +19,21 @@ var embeddedSpecsFS embed.FS
 type controlConstraintSpec struct{ Min, Max, Step *float64 }
 
 type nodeSpecsDoc struct {
-	SeedInputs          []string                         `json:"seedInputs"`
-	SubgraphWidgetTypes []string                         `json:"subgraphWidgetTypes"`
-	ComboObjectInfoMap  map[string][]string              `json:"comboObjectInfoMap"`
-	StaticWidgetSlots   map[string][]*string             `json:"staticWidgetSlots"`
-	StaticOptionHints   map[string][]string              `json:"staticOptionHints"`
-	Labels              map[string]string                `json:"labels"`
-	LabelsEn            map[string]string                `json:"labelsEn"`
-	GroupRules          map[string]string                `json:"groupRules"`
-	NodeClassGroups     map[string]string                `json:"nodeClassGroups"`
-	PrimaryKeys         []string                         `json:"primaryKeys"`
-	Constraints         map[string]controlConstraintSpec `json:"constraints"`
-	ImageBindings       []string                         `json:"imageBindings"`
+	SeedInputs                  []string                         `json:"seedInputs"`
+	SubgraphWidgetTypes         []string                         `json:"subgraphWidgetTypes"`
+	ComboObjectInfoMap          map[string][]string              `json:"comboObjectInfoMap"`
+	StaticWidgetSlots           map[string][]*string             `json:"staticWidgetSlots"`
+	StaticOptionHints           map[string][]string              `json:"staticOptionHints"`
+	Labels                      map[string]string                `json:"labels"`
+	LabelsEn                    map[string]string                `json:"labelsEn"`
+	GroupRules                  map[string]string                `json:"groupRules"`
+	NodeClassGroups             map[string]string                `json:"nodeClassGroups"`
+	PostprocessSubgraphClasses  []string                         `json:"postprocessSubgraphClasses"`
+	PostprocessSubgraphBindings []string                         `json:"postprocessSubgraphBindings"`
+	ImageToggleInputs           map[string]string                `json:"imageToggleInputs"`
+	PrimaryKeys                 []string                         `json:"primaryKeys"`
+	Constraints                 map[string]controlConstraintSpec `json:"constraints"`
+	ImageBindings               []string                         `json:"imageBindings"`
 }
 
 type modeInputRule struct {
@@ -72,6 +74,7 @@ type compiledSpecs struct {
 	nodes                                            nodeSpecsDoc
 	modes                                            workflowModesSpec
 	subgraphWidgetSet, seedInputSet, imageBindingSet map[string]bool
+	postprocessClassSet, postprocessBindingSet       map[string]bool
 	primaryKeyRank                                   map[string]int
 }
 
@@ -110,10 +113,12 @@ func parseEmbeddedSpecs() (*compiledSpecs, error) {
 	}
 	return &compiledSpecs{
 		nodes: ns, modes: ms,
-		subgraphWidgetSet: toBoolSet(ns.SubgraphWidgetTypes, true),
-		seedInputSet:      toBoolSet(ns.SeedInputs, false),
-		primaryKeyRank:    primaryRank,
-		imageBindingSet:   toBoolSet(ns.ImageBindings, false),
+		subgraphWidgetSet:     toBoolSet(ns.SubgraphWidgetTypes, true),
+		seedInputSet:          toBoolSet(ns.SeedInputs, false),
+		primaryKeyRank:        primaryRank,
+		imageBindingSet:       toBoolSet(ns.ImageBindings, false),
+		postprocessClassSet:   toBoolSet(ns.PostprocessSubgraphClasses, false),
+		postprocessBindingSet: toBoolSet(ns.PostprocessSubgraphBindings, false),
 	}, nil
 }
 
@@ -176,7 +181,8 @@ func findSingleModeNode(spec *workflowModesSpec, prompt map[string]map[string]an
 
 func resolveModeSwitches(spec *workflowModesSpec, prompt map[string]map[string]any, modeID string) ([]any, map[string]any, map[string]bool, map[string]bool, error) {
 	modeInputs, _ := deepCloneAny(nodeInputs(prompt[modeID])).(map[string]any)
-	controlled, resolvedSwitches := make(map[string]int), make(map[string]bool)
+	controlled := make(map[string]int)
+	resolvedSwitches := make(map[string]bool)
 	for nodeID, node := range prompt {
 		if jsonString(node["class_type"]) == spec.SwitchClass {
 			sw := nodeInputs(node)["switch"]
@@ -311,7 +317,8 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 }
 
 func sanitizeCompiledGraph(spec *workflowModesSpec, graph map[string]map[string]any, computedModes map[string]any, outputStages map[string]string) map[string]map[string]any {
-	cleaned, hasSaveImage := graph, false
+	cleaned := graph
+	hasSaveImage := false
 	for _, node := range cleaned {
 		hasSaveImage = hasSaveImage || jsonString(node["class_type"]) == "SaveImage"
 	}
@@ -403,7 +410,8 @@ func evaluateModeOutputs(spec *workflowModesSpec, inputs map[string]any) ([]any,
 			return nil, nil, diag.NewFault(contract.ErrInternal, "unknown workflow_modes input kind "+rule.Kind, nil)
 		}
 	}
-	computed, outputs := make(map[string]any, len(spec.Outputs)), make([]any, len(spec.Outputs))
+	computed := make(map[string]any, len(spec.Outputs))
+	outputs := make([]any, len(spec.Outputs))
 	for _, outRule := range spec.Outputs {
 		val, err := evalModeExpr(outRule.Expr, parsed, computed)
 		if err != nil {
@@ -497,7 +505,8 @@ func parsePromptLink(val any) (promptLinkRef, bool) {
 }
 
 func collectPromptAncestors(prompt map[string]map[string]any, roots map[string]bool) map[string]bool {
-	visited, stack := make(map[string]bool, len(roots)), make([]string, 0, len(roots))
+	visited := make(map[string]bool, len(roots))
+	stack := make([]string, 0, len(roots))
 	for id := range roots {
 		stack = append(stack, id)
 	}

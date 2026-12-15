@@ -1,12 +1,11 @@
 package vision
 
 import (
-	"context"
-	"strings"
-
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/catalog"
 	"comfy-workbench/internal/contract"
+	"context"
+	"strings"
 )
 
 func assetRes[T any](shaOf func(T) string) func(any) *contract.ResourceRef {

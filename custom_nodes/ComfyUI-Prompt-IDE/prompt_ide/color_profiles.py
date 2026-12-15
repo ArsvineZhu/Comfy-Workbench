@@ -108,24 +108,28 @@ def _as_float5(mapping: Mapping[str, object], key: str) -> tuple[float, ...] | N
 
 
 def _parse_regime(entry: Mapping[str, object]) -> ColorRegime | None:
-    raw_id, raw_label, sc, lc = (
-        entry.get("id"),
-        entry.get("label"),
-        entry.get("sampleCount", 1),
-        entry.get("lowConfidence", False),
-    )
+    raw_id = entry.get("id")
+    raw_label = entry.get("label")
+    sc = entry.get("sampleCount", 1)
+    lc = entry.get("lowConfidence", False)
     if not isinstance(raw_id, str) or not raw_id.strip() or (raw_label is not None and not isinstance(raw_label, str)):
         return None
     if not isinstance(sc, int | float) or isinstance(sc, bool) or not math.isfinite(float(sc)) or int(sc) < 0:
         return None
-    cent, anc, film = entry.get("centroid"), entry.get("skinAnchors"), entry.get("filmic")
+    cent = entry.get("centroid")
+    anc = entry.get("skinAnchors")
+    film = entry.get("filmic")
     if not isinstance(lc, bool) or not (is_json_dict(cent) and is_json_dict(anc) and is_json_dict(film)):
         return None
-    cv, fv = [_req_float(cent, k) for k in _CENTROID_KEYS], [_req_float(film, k) for k in _FILMIC_KEYS]
-    luma, chroma, hue_deg = _as_float5(anc, "luma"), _as_float5(anc, "chroma"), _as_float5(anc, "hueDeg")
+    cv = [_req_float(cent, k) for k in _CENTROID_KEYS]
+    fv = [_req_float(film, k) for k in _FILMIC_KEYS]
+    luma = _as_float5(anc, "luma")
+    chroma = _as_float5(anc, "chroma")
+    hue_deg = _as_float5(anc, "hueDeg")
     if any(v is None for v in (*cv, *fv)) or luma is None or chroma is None or hue_deg is None:
         return None
-    rid, fl = raw_id.strip(), [max(0.0, min(1.0, float(v))) for v in fv if v is not None]
+    rid = raw_id.strip()
+    fl = [max(0.0, min(1.0, float(v))) for v in fv if v is not None]
     lbl = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else rid
     return ColorRegime(
         rid, lbl, int(sc), lc, tuple(float(v) for v in cv if v is not None), luma, chroma, hue_deg, fl[0], fl[1], fl[2]
@@ -133,7 +137,9 @@ def _parse_regime(entry: Mapping[str, object]) -> ColorRegime | None:
 
 
 def parse_color_profile(data: Mapping[str, object], fallback_name: str) -> ColorCalibrationProfile | None:
-    rn, rs, rr = data.get("name"), data.get("strategy"), data.get("regimes")
+    rn = data.get("name")
+    rs = data.get("strategy")
+    rr = data.get("regimes")
     if (
         (rn is not None and not isinstance(rn, str))
         or (rs is not None and not isinstance(rs, str))
@@ -141,7 +147,8 @@ def parse_color_profile(data: Mapping[str, object], fallback_name: str) -> Color
         or not rr
     ):
         return None
-    regimes, seen = list[ColorRegime](), set[str]()
+    regimes = list[ColorRegime]()
+    seen = set[str]()
     for entry in rr:
         if not is_json_dict(entry) or (reg := _parse_regime(entry)) is None or reg.id in seen:
             return None
@@ -161,7 +168,8 @@ def load_color_profile(name: str) -> ColorCalibrationProfile | None:
         rbase = base.resolve()
         if (cand := (rbase / f"{clean}.json").resolve()).parent != rbase or not cand.is_file():
             continue
-        ck, mtime = str(cand), cand.stat().st_mtime_ns
+        ck = str(cand)
+        mtime = cand.stat().st_mtime_ns
         if (cached := _PROFILE_CACHE.get(ck)) is not None and cached[0] == mtime:
             return cached[1]
         try:
@@ -178,7 +186,9 @@ def load_color_profile(name: str) -> ColorCalibrationProfile | None:
 def measure_frame_photometry(lab: torch.Tensor, skin_mask: torch.Tensor) -> tuple[float, ...]:
     import torch
 
-    luma, ch_a, ch_b = lab[..., 0], lab[..., 1], lab[..., 2]
+    luma = lab[..., 0]
+    ch_a = lab[..., 1]
+    ch_b = lab[..., 2]
     bg_sel = (
         torch.ones_like(skin_mask < 0.25)
         if float((skin_mask < 0.25).to(torch.float32).mean().item()) < 0.12
@@ -187,20 +197,21 @@ def measure_frame_photometry(lab: torch.Tensor, skin_mask: torch.Tensor) -> tupl
     bg_q = torch.quantile(
         luma[bg_sel].to(torch.float32), torch.tensor((0.50, 0.90), dtype=torch.float32, device=lab.device)
     )
-    bg_l50, bg_l90 = float(bg_q[0].item()), float(bg_q[1].item())
+    bg_l50 = float(bg_q[0].item())
+    bg_l90 = float(bg_q[1].item())
     amb = bg_sel if int((cand_amb := bg_sel & (luma >= 14.0) & (luma <= 92.0)).sum().item()) < 24 else cand_amb
-    amb_a, amb_b = (
-        float(torch.median(ch_a[amb].to(torch.float32)).item()),
-        float(torch.median(ch_b[amb].to(torch.float32)).item()),
-    )
+    amb_a = float(torch.median(ch_a[amb].to(torch.float32)).item())
+    amb_b = float(torch.median(ch_b[amb].to(torch.float32)).item())
     hi_ratio = float((luma > 90.0).to(torch.float32).mean().item())
     if int((s_sel := (skin_mask > 0.35) & (luma > 16.0)).sum().item()) >= 64:
         sq = torch.quantile(
             luma[s_sel].to(torch.float32), torch.tensor((0.10, 0.51, 0.92), dtype=torch.float32, device=lab.device)
         )
-        s_l50, s_con = float(sq[1].item()), max(0.0, float(sq[2].item()) - float(sq[0].item()))
+        s_l50 = float(sq[1].item())
+        s_con = max(0.0, float(sq[2].item()) - float(sq[0].item()))
     else:
-        s_l50, s_con = bg_l50, 0.0
+        s_l50 = bg_l50
+        s_con = 0.0
     return (bg_l50, bg_l90, hi_ratio, amb_a, amb_b, s_l50, s_con)
 
 
@@ -227,10 +238,8 @@ def blend_regime_targets(
     regimes: Sequence[ColorRegime], weights: Sequence[float]
 ) -> tuple[list[float], list[float], list[float]]:
     n = len(regimes)
-    lt, ct = (
-        [sum(weights[i] * regimes[i].luma[k] for i in range(n)) for k in range(5)],
-        [sum(weights[i] * regimes[i].chroma[k] for i in range(n)) for k in range(5)],
-    )
+    lt = [sum(weights[i] * regimes[i].luma[k] for i in range(n)) for k in range(5)]
+    ct = [sum(weights[i] * regimes[i].chroma[k] for i in range(n)) for k in range(5)]
     ht = [
         math.degrees(
             math.atan2(
@@ -262,13 +271,19 @@ def resolve_profile_target(
     t_l, t_c, t_h = blend_regime_targets(profile.regimes, w)
     s_l, s_a, s_b = (lab[..., ch][s_sel].to(torch.float64) for ch in (0, 1, 2))
     s_qs, s_edges = compute_luma_quantiles(s_l)
-    sx, ry, cg, dh = list[float](), list[float](), list[float](), list[float]()
+    sx = list[float]()
+    ry = list[float]()
+    cg = list[float]()
+    dh = list[float]()
     for i in range(5):
         if int((sm := (s_l >= s_edges[i]) & (s_l <= s_edges[i + 1])).sum().item()) >= 4:
-            sma, smb = float(s_a[sm].mean().item()), float(s_b[sm].mean().item())
-            sc, tc = math.hypot(sma, smb), max(0.0, t_c[i])
+            sma = float(s_a[sm].mean().item())
+            smb = float(s_b[sm].mean().item())
+            sc = math.hypot(sma, smb)
+            tc = max(0.0, t_c[i])
             sh = math.degrees(math.atan2(smb, sma)) % 360.0 if sc >= 1e-3 else t_h[i]
-            sl_m, tl_m = max(protect_l + 0.5, min(98.5, s_qs[i])), max(protect_l + 0.5, min(98.5, t_l[i]))
+            sl_m = max(protect_l + 0.5, min(98.5, s_qs[i]))
+            tl_m = max(protect_l + 0.5, min(98.5, t_l[i]))
             if not sx or sl_m > sx[-1] + 0.75:
                 sx.append(sl_m)
                 ry.append(tl_m)
@@ -277,17 +292,19 @@ def resolve_profile_target(
     if not sx:
         return None
     if len(sx) == 1:
-        x0, y0, g0, h0 = sx[0], ry[0], cg[0], dh[0]
+        x0 = sx[0]
+        y0 = ry[0]
+        g0 = cg[0]
+        h0 = dh[0]
         lo_x = max(protect_l + 0.4, x0 - 3.5)
-        sx, ry, cg, dh = (
-            [lo_x, min(99.0, max(lo_x + 1.0, x0 + 3.5))],
-            [max(protect_l + 0.4, y0 - 3.0), min(99.0, max(protect_l + 0.8, y0 + 3.0))],
-            [g0, g0],
-            [h0, h0],
-        )
+        sx = [lo_x, min(99.0, max(lo_x + 1.0, x0 + 3.5))]
+        ry = [max(protect_l + 0.4, y0 - 3.0), min(99.0, max(protect_l + 0.8, y0 + 3.0))]
+        cg = [g0, g0]
+        dh = [h0, h0]
     for idx in range(len(sx)):
         sx[idx] = min(99.2 - (len(sx) - 1 - idx) * 0.5, max(protect_l + 0.3 + idx * 0.5, sx[idx]))
-    kx, n = [0.0, float(protect_l), *sx, 100.0], len(w)
+    kx = [0.0, float(protect_l), *sx, 100.0]
+    n = len(w)
     sf, hr, sh_f = (
         sum(w[i] * getattr(profile.regimes[i], f) for i in range(n))
         for f in ("shadow_floor", "highlight_rolloff", "sun_halation")

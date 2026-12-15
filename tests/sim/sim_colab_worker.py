@@ -45,6 +45,9 @@ class SimColabServer:
             "sessions": {},
             "checkpoints": {},
             "uploads": [],
+            "stagedProfiles": [],
+            "sharedUrls": [],
+            "fetchedModels": [],
         }
 
     def _save_state(self, state: JsonObj) -> None:
@@ -109,13 +112,13 @@ class SimColabServer:
                 raise ValueError("drive mount verification cancelled or rejected")
             with self._state_lock:
                 state = self._load_state()
-                state["driveMounted"], state["lastDriveCode"] = True, code.strip()
+                state["driveMounted"] = True
+                state["lastDriveCode"] = code.strip()
                 self._save_state(state)
         return {"mounted": True}
 
-    def _execute_locked(self, req_id: object, method: str, params: JsonObj, state: JsonObj) -> JsonObj:
+    def _handle_session_rpc(self, req_id: object, method: str, params: JsonObj, state: JsonObj) -> JsonObj | None:
         sessions = cast(dict[str, JsonObj], state.setdefault("sessions", {}))
-        checkpoints = cast(dict[str, list[str]], state.setdefault("checkpoints", {}))
         if method == "colab.auth.status":
             return {"authenticated": bool(state.get("authenticated", True)), "account": state.get("account", "")}
         if method == "colab.auth.start":
@@ -131,7 +134,8 @@ class SimColabServer:
         if method == "colab.sessions.list":
             return {"sessions": list(sessions.values())}
         if method == "colab.sessions.create":
-            name, gpu = str(params.get("session", "comfy-a100")), str(params.get("gpu", "A100") or "A100")
+            name = str(params.get("session", "comfy-a100"))
+            gpu = str(params.get("gpu", "A100") or "A100")
             self.notify("$/progress", {"id": req_id, "phase": "assign", "current": 1, "total": 2, "message": gpu})
             self.notify("$/output", {"id": req_id, "stream": "milestone", "line": f"ready:{name}"})
             info: JsonObj = {
@@ -151,6 +155,59 @@ class SimColabServer:
             return {"balance": 88.5, "rateHourly": 1.85, "activeAssignments": len(sessions)}
         if method == "colab.drive.check":
             return {"mounted": bool(state.get("driveMounted", False))}
+        return None
+
+    def _handle_lora_rpc(self, req_id: object, method: str, params: JsonObj, state: JsonObj) -> JsonObj | None:
+        checkpoints = cast(dict[str, list[str]], state.setdefault("checkpoints", {}))
+        if method == "colab.lora.readiness":
+            proj = str(params.get("projectName", ""))
+            return {
+                "venvReady": True,
+                "sdScriptsReady": True,
+                "baseModelReady": True,
+                "gpuName": "NVIDIA A100-SXM4-40GB",
+                "vramFreeMib": 39500,
+                "vramTotalMib": 40960,
+                "trainRunning": False,
+                "trainPid": None,
+                "remoteCheckpoints": checkpoints.get(proj, []),
+            }
+        if method == "colab.lora.fetch_models":
+            raw_models = params.get("models")
+            names: list[str] = []
+            if isinstance(raw_models, list):
+                for entry in cast(list[object], raw_models):
+                    if isinstance(entry, dict):
+                        tbl = cast(JsonObj, entry)
+                        names.append(str(tbl.get("saveAs") or tbl.get("save_as") or tbl.get("id") or ""))
+                    else:
+                        names.append(str(entry))
+            fetched = cast(list[JsonObj], state.setdefault("fetchedModels", []))
+            fetched.append({"projectName": str(params.get("projectName", "")), "models": names})
+            out = "\n".join(f"[SAVED] {n} (SHA256 OK)" for n in names) + "\nALL_ASSETS_READY\n"
+            return {"exitCode": 0, "output": out}
+        if method == "colab.lora.train_start":
+            proj = str(params.get("projectName", ""))
+            self.notify("$/output", {"id": req_id, "stream": "stdout", "line": f"training {proj}"})
+            checkpoints[proj] = [f"{proj}-000002.safetensors", f"{proj}.safetensors"]
+            return {"exitCode": 0, "output": "detached training launched\n", "trainPid": 4242}
+        if method == "colab.lora.train_sync":
+            proj = str(params.get("projectName", ""))
+            return {
+                "projectName": proj,
+                "trainRunning": False,
+                "trainPid": 4242,
+                "exitCode": 0,
+                "remoteCheckpoints": checkpoints.get(proj, []),
+                "tailLog": "LORA_TRAIN_SYNCED done",
+            }
+        return None
+
+    def _execute_locked(self, req_id: object, method: str, params: JsonObj, state: JsonObj) -> JsonObj:
+        if (sess_res := self._handle_session_rpc(req_id, method, params, state)) is not None:
+            return sess_res
+        if (lora_res := self._handle_lora_rpc(req_id, method, params, state)) is not None:
+            return lora_res
         if method == "colab.clear_ssh_sessions":
             marker = self._state_dir / "simulate_429_once"
             if marker.exists():
@@ -166,47 +223,40 @@ class SimColabServer:
             uploads.append(
                 {"localPath": str(local_path), "remoteTmpPath": remote_tmp, "size": local_path.stat().st_size}
             )
-            return {"partPaths": [f"{remote_tmp}.part000"], "usedSshFallback": False}
+            return {"partPaths": [f"{remote_tmp}.part0000"], "usedSshFallback": False}
+        if method == "colab.stage_models":
+            profile = str(params.get("profile", "wai"))
+            models = params.get("models")
+            model_count = len(cast(list[object], models)) if isinstance(models, list) else 0
+            staged = cast(list[JsonObj], state.setdefault("stagedProfiles", []))
+            staged.append(
+                {
+                    "session": str(params.get("session", "")),
+                    "profile": profile,
+                    "includeDriveLoras": bool(params.get("includeDriveLoras", False)),
+                    "modelCount": model_count,
+                }
+            )
+            line = f"SETUP_COMPLETE profile={profile} models={model_count}\nCOMFYUI_READY on 127.0.0.1:8188"
+            self.notify("$/output", {"id": req_id, "stream": "stdout", "line": line})
+            return {"exitCode": 0, "output": line + "\n", "stageProfile": profile}
+        if method == "colab.sync_share_url":
+            share_url = str(params.get("shareUrl", "")).strip()
+            if not share_url:
+                raise ValueError("shareUrl is required")
+            shared = cast(list[str], state.setdefault("sharedUrls", []))
+            shared.append(share_url)
+            msg = f"SHARE_SYNC_OK url={share_url}"
+            self.notify("$/output", {"id": req_id, "stream": "stdout", "line": msg})
+            return {"exitCode": 0, "output": msg + "\n"}
         if method == "colab.exec":
-            return self._exec_script(req_id, str(params.get("script", "")), state, checkpoints)
+            state["lastScript"] = str(params.get("script", ""))
+            return {"exitCode": 0, "output": "ok\n"}
         if method == "colab.vision_batch":
             return {"session": str(params.get("session", "sim")), "results": {}}
         if method in {"colab.kernel.list", "colab.kernel.delete", "colab.kernel.start_bg"}:
             return {"kernels": [], "deleted": True, "kernelId": "k-sim-1", "output": "READY"}
         raise ValueError(f"unknown method: {method}")
-
-    def _exec_script(self, req_id: object, script: str, state: JsonObj, checkpoints: dict[str, list[str]]) -> JsonObj:
-        if script.startswith("LORA_READINESS_JSON="):
-            proj = str(cast(JsonObj, json.loads(script.removeprefix("LORA_READINESS_JSON="))).get("projectName", ""))
-            payload = {
-                "venvReady": True,
-                "sdScriptsReady": True,
-                "baseModelReady": True,
-                "gpuName": "NVIDIA A100-SXM4-40GB",
-                "vramFreeMib": 39500,
-                "vramTotalMib": 40960,
-                "trainRunning": False,
-                "trainPid": None,
-                "remoteCheckpoints": checkpoints.get(proj, []),
-            }
-            return {"exitCode": 0, "output": json.dumps(payload) + "\n"}
-        if script.startswith("LORA_TRAIN_START_JSON="):
-            proj = str(cast(JsonObj, json.loads(script.removeprefix("LORA_TRAIN_START_JSON="))).get("projectName", ""))
-            self.notify("$/output", {"id": req_id, "stream": "stdout", "line": f"training {proj}"})
-            checkpoints[proj] = [f"{proj}-000002.safetensors", f"{proj}.safetensors"]
-            return {"exitCode": 0, "output": "detached training launched\n"}
-        if script.startswith("LORA_TRAIN_SYNC_JSON="):
-            proj = str(cast(JsonObj, json.loads(script.removeprefix("LORA_TRAIN_SYNC_JSON="))).get("projectName", ""))
-            out = {
-                "projectName": proj,
-                "trainRunning": False,
-                "exitCode": 0,
-                "remoteCheckpoints": checkpoints.get(proj, []),
-                "tailLog": "done",
-            }
-            return {"exitCode": 0, "output": json.dumps(out) + "\n"}
-        state["lastScript"] = script
-        return {"exitCode": 0, "output": "ok\n"}
 
 
 def run_ssh_proxy(state_dir: Path, target_addr: str) -> int:
@@ -246,10 +296,12 @@ def main() -> int:
         return run_ssh_proxy(state_dir, str(args.ssh_proxy_mode))
     srv = SimColabServer(state_dir)
     for raw_line in sys.stdin.buffer:
-        if not (text := raw_line.decode("utf-8", errors="replace").strip()):
+        text = raw_line.decode("utf-8", errors="replace").strip()
+        if not text:
             continue
         msg = cast(JsonObj, json.loads(text))
-        method, params = str(msg.get("method", "")), cast(JsonObj, msg.get("params") or {})
+        method = str(msg.get("method", ""))
+        params = cast(JsonObj, msg.get("params") or {})
         if method == "$/prompt_reply":
             srv.handle_prompt_reply(params)
         elif method != "$/cancel" and "id" in msg:

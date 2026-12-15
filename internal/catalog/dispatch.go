@@ -30,12 +30,14 @@ func strictDecodeJSON[T any](raw json.RawMessage) (T, error) {
 	}
 	return out, nil
 }
+
 func (c *Catalog) fail(ctx context.Context, op string, err error) (json.RawMessage, error) {
 	if c.stream != nil {
 		c.stream.LogFailure(ctx, op, err)
 	}
 	return nil, diag.Project(ctx, err)
 }
+
 func (c *Catalog) marshalOrFail(ctx context.Context, op string, v any) (json.RawMessage, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -43,6 +45,7 @@ func (c *Catalog) marshalOrFail(ctx context.Context, op string, v any) (json.Raw
 	}
 	return b, nil
 }
+
 func (c *Catalog) Dispatch(ctx context.Context, caller auth.Caller, via, op string, rawInput json.RawMessage) (json.RawMessage, error) {
 	tr := diag.TraceFrom(ctx)
 	ctx = auth.WithOp(diag.WithTrace(ctx, tr), op)
@@ -105,9 +108,11 @@ func (c *Catalog) Dispatch(ctx context.Context, caller auth.Caller, via, op stri
 		if err != nil {
 			return c.fail(ctx, op, err)
 		}
-		jobKind, payload := entry.desc.JobKind, decoded
+		jobKind := entry.desc.JobKind
+		payload := decoded
 		if jobKind == "" {
-			jobKind, payload = "catalog.protected", protectedCallPayload{Op: op, Input: normInput}
+			jobKind = "catalog.protected"
+			payload = protectedCallPayload{Op: op, Input: normInput}
 		}
 		jobID, err := c.work.Enqueue(ctx, nil, work.EnqueueReq{
 			Kind: jobKind, Label: op, CallerID: access.CallerID(), Payload: payload, Resource: resRef, RequireApproval: true,

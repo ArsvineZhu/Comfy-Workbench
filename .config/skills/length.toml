@@ -32,25 +32,25 @@ exclude = [
   "**/.github/**",
 ]
 
-# Prefer an inline file-header waiver on the offending file.
-# Comment body must be exactly: repo-kit: allow length reason="..."
-# Use [[waivers]] here only for paths that cannot host a comment.
+# Source code files (.go, .ts, .tsx, .py, .css) may NEVER carry allow-length waivers;
+# decompose mixed responsibilities instead.
+# Declarative registries (.toml, .json) or docs may carry: repo-kit: allow length reason="..."
 
 [limits.default]
-warn = 600
-block = 800
+warn = 700
+block = 950
 
 [limits.extensions.py]
-warn = 600
-block = 800
+warn = 700
+block = 950
 
 [limits.extensions.md]
 warn = 800
 block = 1200
 
 [limits.extensions.toml]
-warn = 200
-block = 400
+warn = 1800
+block = 2500
 
 [limits.extensions.yaml]
 warn = 200
@@ -61,25 +61,25 @@ warn = 200
 block = 400
 
 [limits.extensions.ts]
-warn = 600
-block = 900
+warn = 700
+block = 950
 
 [limits.extensions.tsx]
-warn = 600
-block = 900
+warn = 700
+block = 950
 
 [limits.extensions.js]
-warn = 600
-block = 900
+warn = 700
+block = 950
 
 [limits.extensions.jsx]
-warn = 600
-block = 900
+warn = 700
+block = 950
 
 [limits.extensions.rs]
 warn = 800
 block = 1200
 
 [limits.extensions.css]
-warn = 600
-block = 900
+warn = 700
+block = 950

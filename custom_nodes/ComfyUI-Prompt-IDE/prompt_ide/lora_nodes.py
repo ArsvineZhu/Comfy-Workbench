@@ -90,7 +90,10 @@ class PromptIDELoraBlockWeight:
             }
         }
 
-    RETURN_TYPES, RETURN_NAMES, FUNCTION, CATEGORY = ("MODEL", "CLIP"), ("MODEL", "CLIP"), "load_lora", "Prompt IDE"
+    RETURN_TYPES = ("MODEL", "CLIP")
+    RETURN_NAMES = ("MODEL", "CLIP")
+    FUNCTION = "load_lora"
+    CATEGORY = "Prompt IDE"
 
     def load_lora(
         self,
@@ -103,11 +106,14 @@ class PromptIDELoraBlockWeight:
         mid_weight: float = 1.0,
         out_weight: float = 1.0,
     ) -> tuple[_ModelPatcherProtocol, _ClipProtocol]:
-        sm, sc = float(strength_model), float(strength_clip)
+        sm = float(strength_model)
+        sc = float(strength_clip)
         if sm == 0.0 and sc == 0.0:
             return (model, clip)
-        fp, cu = importlib.import_module("folder_paths"), importlib.import_module("comfy.utils")
-        cl, clc = importlib.import_module("comfy.lora"), importlib.import_module("comfy.lora_convert")
+        fp = importlib.import_module("folder_paths")
+        cu = importlib.import_module("comfy.utils")
+        cl = importlib.import_module("comfy.lora")
+        clc = importlib.import_module("comfy.lora_convert")
         if not callable(get_p := getattr(fp, "get_full_path_or_raise", None)):
             raise RuntimeError("folder_paths.get_full_path_or_raise is unavailable")
         lora_path = str(get_p("loras", lora_name))
@@ -121,7 +127,8 @@ class PromptIDELoraBlockWeight:
         buckets = partition_unet_patches(
             _call_dict_fn(cl, "load_lora", _call_dict_fn(clc, "convert_lora", self._loaded_lora[1]), kmap)
         )
-        out_model, out_clip = model, clip
+        out_model = model
+        out_clip = clip
         if sm != 0.0:
             scales = {"in": float(in_weight), "mid": float(mid_weight), "out": float(out_weight), "other": 1.0}
             if any(scale != 0.0 and buckets[n] for n, scale in scales.items()):

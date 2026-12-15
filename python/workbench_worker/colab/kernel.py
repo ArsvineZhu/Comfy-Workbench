@@ -87,18 +87,17 @@ def start_background_kernel_job(
         if (bad := next((k for k in env if not _ENV_KEY_RE.fullmatch(k)), None)) is not None:
             raise ColabCliError(f"Invalid environment variable name: {bad!r}")
         prelude = "import os\n" + "".join(f"os.environ[{k!r}] = {v!r}\n" for k, v in env.items())
-    runtime, started_ok = create_remote_runtime(session_name), False
+    runtime = create_remote_runtime(session_name)
+    started_ok = False
     try:
         ws = cast("_KernelWsClient", attrgetter("_manager.client")(runtime.kernel_client))
         if not (kernel_id := runtime.kernel_id):
             raise ColabCliError(f"Colab runtime did not return a kernel id for '{session_name}'.")
         if not ws.connection_ready.wait(timeout=ready_timeout_s):
             raise ColabCliError(f"Timed out waiting for WebSocket handshake on kernel '{kernel_id}'.")
-        msg_id, deadline, chunks = (
-            ws.execute(prelude + code, allow_stdin=False),
-            time.monotonic() + ready_timeout_s,
-            list[str](),
-        )
+        msg_id = ws.execute(prelude + code, allow_stdin=False)
+        deadline = time.monotonic() + ready_timeout_s
+        chunks = list[str]()
         while True:
             if not ws.connection_ready.is_set():
                 raise ColabCliError(f"Kernel WebSocket connection lost while launching on '{session_name}'.")
@@ -108,10 +107,8 @@ def start_background_kernel_job(
                 msg = ws.get_iopub_msg(timeout=min(1.0, left))
             except queue.Empty:
                 continue
-            msg_type, content = (
-                (_as_table(msg.get("header")) or {}).get("msg_type"),
-                _as_table(msg.get("content")) or {},
-            )
+            msg_type = (_as_table(msg.get("header")) or {}).get("msg_type")
+            content = _as_table(msg.get("content")) or {}
             if msg_type == "status" and content.get("execution_state") in _KERNEL_GONE:
                 raise ColabCliError(f"Kernel {content.get('execution_state')} before '{ready_marker}'.")
             if (_as_table(msg.get("parent_header")) or {}).get("msg_id") != msg_id:

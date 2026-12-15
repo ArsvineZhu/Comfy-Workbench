@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cn } from "./utils";
+import "@/styles/ui/sidebar.css";
 
 export interface SidebarProps {
   open: boolean;
@@ -9,13 +10,7 @@ export interface SidebarProps {
   children: React.ReactNode;
 }
 
-export function Sidebar({
-  open,
-  width,
-  desktopWidth = 236,
-  className,
-  children,
-}: SidebarProps) {
+export function Sidebar({ open, width, desktopWidth = 236, className, children }: SidebarProps) {
   return (
     <aside
       style={
