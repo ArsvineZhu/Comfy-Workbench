@@ -22,12 +22,18 @@ _WORKER_PKG = Path(__file__).resolve().parent.parent / "workbench_worker"
 _FORBIDDEN_IMPORTS = frozenset({"sqlite3", "http.server", "fastapi", "starlette"})
 
 
-def _extract_injected_cfg(script_text: str) -> dict[str, object]:
-    m = re.search(r'_CFG_B64 = "([A-Za-z0-9+/=]+)"', script_text)
-    assert m is not None, "Missing injected _CFG_B64 in generated remote script"
+def _try_extract_injected_cfg(script_text: str) -> dict[str, object] | None:
+    if (m := re.search(r'_CFG_B64 = "([A-Za-z0-9+/=]+)"', script_text)) is None:
+        return None
     decoded = json.loads(base64.b64decode(m.group(1)).decode("utf-8"))
     assert isinstance(decoded, dict)
     return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
+
+
+def _extract_injected_cfg(script_text: str) -> dict[str, object]:
+    if (cfg := _try_extract_injected_cfg(script_text)) is not None:
+        return cfg
+    raise AssertionError("Missing injected _CFG_B64 in generated remote script")
 
 
 class ColabWorkerTests(unittest.TestCase):
@@ -366,15 +372,19 @@ class ColabWorkerTests(unittest.TestCase):
 
         def fake_exec(_sess: str, script: str, **_kwargs: object) -> tuple[int, str]:
             executed_scripts.append(script)
-            if "COMFY_PRESENT" in script:
-                return 0, "COMFY_MISSING\n"
+            cfg = _try_extract_injected_cfg(script)
+            if cfg is not None and cfg.get("op") == "check_paths":
+                if cfg.get("ok_marker") == "COMFY_PRESENT":
+                    return 0, "COMFY_MISSING\n"
+                if cfg.get("ok_marker") == "TRAIN_ENV_OK":
+                    return 0, "TRAIN_ENV_MISSING\n"
             if "SETUP_COMPLETE" in script:
                 return 0, "[OK] ComfyUI @ e99239b\nSETUP_COMPLETE\n"
             if "COMFYUI_READY" in script:
                 return 0, "COMFYUI_READY on 127.0.0.1:8188 (pid=101)\n"
             if "SHARE_SYNC_OK" in script:
                 return 0, "SHARE_SYNC_OK dest=/content/drive/MyDrive/ComfyUI_Cloud/models/loras nvme_linked=1\n"
-            if "_workbench_probe_main" in script:
+            if '"baseModelReady":' in script:
                 probe = {
                     "venvReady": True,
                     "sdScriptsReady": True,
@@ -389,8 +399,6 @@ class ColabWorkerTests(unittest.TestCase):
                 return 0, json.dumps(probe) + "\n"
             if "ALL_ASSETS_READY" in script:
                 return 0, "[SAVED] waiIllustriousSDXL_v170.safetensors (SHA256 OK)\nALL_ASSETS_READY\n"
-            if "TRAIN_ENV_OK" in script:
-                return 0, "TRAIN_ENV_MISSING\n"
             if "LORA_SETUP_OK" in script:
                 return 0, "LORA_SETUP_OK\n"
             if "_wb_remote.run_train" in script:
@@ -552,10 +560,13 @@ class ColabWorkerTests(unittest.TestCase):
                 runner.check_drive_mounted("comfy-a100", "/content/drive/MyDrive/ComfyUI_Cloud/", query_timeout=20.0)
             )
             self.assertTrue(runner.check_drive_mounted("comfy-a100", "/custom/drive", query_timeout=20.0))
-        self.assertIn("mount_base = '/content/drive/MyDrive'", captured[0])
-        self.assertIn("drive_root = '/content/drive/MyDrive/ComfyUI_Cloud'", captured[0])
+        cfg0 = _extract_injected_cfg(captured[0])
+        cfg1 = _extract_injected_cfg(captured[1])
+        self.assertEqual(cfg0.get("op"), "check_drive")
+        self.assertEqual(cfg0.get("mount_base"), "/content/drive/MyDrive")
+        self.assertEqual(cfg0.get("drive_root"), "/content/drive/MyDrive/ComfyUI_Cloud")
         self.assertIn("os.makedirs(drive_root, exist_ok=True)", captured[0])
-        self.assertIn("mount_base = '/custom/drive'", captured[1])
+        self.assertEqual(cfg1.get("mount_base"), "/custom/drive")
 
     def test_run_train_uses_1_subject_and_explicit_pretrained_model(self) -> None:
         from workbench_worker.colab.remote import run_train

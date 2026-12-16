@@ -1,33 +1,21 @@
 from __future__ import annotations
 
-import base64
 import json
 import os
 import pathlib
 import shutil
+import struct
 import subprocess
 import sys
 import time
 import urllib.request
+import zlib
 from typing import cast
 
-_fcntl = None if sys.platform == "win32" else __import__("fcntl")
+from .runtime_probe import as_str, is_stager_active, load_cfg_b64, resolve_drive_root
+
 _CFG_B64 = ""
 _GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
-
-
-def _load_cfg() -> dict[str, object]:
-    if not _CFG_B64:
-        raise RuntimeError("Missing injected _CFG_B64")
-    if not isinstance(decoded := json.loads(base64.b64decode(_CFG_B64).decode("utf-8")), dict):
-        raise TypeError("Expected mapping payload")
-    return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
-
-
-def _as_str(val: object, ctx: str = "value") -> str:
-    if not isinstance(val, str):
-        raise TypeError(f"Expected string for {ctx}")
-    return val
 
 
 def _port(val: object) -> int:
@@ -52,6 +40,49 @@ def ensure_local_dir(dst_local: pathlib.Path) -> None:
     dst_local.mkdir(parents=True, exist_ok=True)
 
 
+def _blank_rgba_png_bytes(width: int = 64, height: int = 64) -> bytes:
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    raw_scanlines = (b"\x00" + b"\x00" * (width * 4)) * height
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(raw_scanlines, level=6))
+        + _chunk(b"IEND", b"")
+    )
+
+
+def _seed_comfy_input_dir(comfy_root: pathlib.Path, drive_input: pathlib.Path) -> None:
+    drive_input.mkdir(parents=True, exist_ok=True)
+    local_input = comfy_root / "input"
+    if local_input.is_dir() and not local_input.is_symlink():
+        for src in local_input.rglob("*"):
+            if src.is_file():
+                dst = drive_input / src.relative_to(local_input)
+                if not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+    bundled_erase = comfy_root / "custom_nodes/ComfyUI-Prompt-IDE/workflows/erase-mask.png"
+    stub_png: bytes | None = None
+    for rel, src_override in (
+        ("example.png", None),
+        ("prompt-ide/drawn-pose.png", None),
+        ("prompt-ide/erase-mask.png", bundled_erase),
+    ):
+        target = drive_input / rel
+        if target.is_file():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if src_override is not None and src_override.is_file():
+            shutil.copy2(src_override, target)
+        else:
+            if stub_png is None:
+                stub_png = _blank_rgba_png_bytes()
+            target.write_bytes(stub_png)
+
+
 def _format_stager_status(work_dir: pathlib.Path) -> str | None:
     if not (status_path := work_dir / ".nvme_stage_status.json").is_file():
         return None
@@ -72,22 +103,6 @@ def _format_stager_status(work_dir: pathlib.Path) -> str | None:
         return None
 
 
-def _is_stager_active(lock_path: pathlib.Path) -> bool:
-    if _fcntl is None or not lock_path.exists():
-        return False
-    fd = os.open(lock_path, os.O_RDONLY)
-    try:
-        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-        _fcntl.flock(fd, _fcntl.LOCK_UN)
-        return False
-    except BlockingIOError:
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
-
-
 def _ensure_models_and_stager(
     cfg: dict[str, object], drive_root: pathlib.Path, nvme_models_dir: pathlib.Path
 ) -> pathlib.Path:
@@ -103,7 +118,7 @@ def _ensure_models_and_stager(
     stager_py = work_dir / "_nvme_stager.py"
     cfg_json = work_dir / "_nvme_stager_cfg.json"
     stager_script = str(cfg.get("stager_script", ""))
-    if _is_stager_active(work_dir / ".nvme_stager.lock"):
+    if is_stager_active(work_dir / ".nvme_stager.lock"):
         print(_format_stager_status(work_dir) or "[stager] Background NVMe promotion already active.", flush=True)
         return nvme_models_dir
     if stager_script:
@@ -168,16 +183,17 @@ def stop_existing_comfy(port: int) -> None:
 
 
 def main() -> int:
-    cfg = _load_cfg()
-    drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
-    comfy_root = pathlib.Path(_as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
-    nvme_dir = pathlib.Path(_as_str(cfg["remote_nvme_models"], "remote_nvme_models"))
+    cfg = load_cfg_b64(_CFG_B64)
+    try:
+        drive_root = resolve_drive_root(cfg, default_fallback=False)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    comfy_root = pathlib.Path(as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
+    nvme_dir = pathlib.Path(as_str(cfg["remote_nvme_models"], "remote_nvme_models"))
     log_path = comfy_root.parent / "comfyui.log"
     remote_port = _port(cfg["remote_port"])
     startup_timeout_s = float(cast("int | float", cfg.get("startup_timeout_s", 120.0)))
-    if not drive_root.exists():
-        print(f"Google Drive not mounted at {drive_root} — run colab drivemount first", file=sys.stderr)
-        return 1
     if not (comfy_root / "main.py").exists():
         print(f"ComfyUI not found at {comfy_root} — run setup first", file=sys.stderr)
         return 1
@@ -186,6 +202,7 @@ def main() -> int:
     if local_cfg.is_dir() and not (comfy_root / "models").is_symlink() and not drive_cfg.exists():
         shutil.copytree(local_cfg, drive_cfg)
     link_dir(_ensure_models_and_stager(cfg, drive_root, nvme_dir), comfy_root / "models")
+    _seed_comfy_input_dir(comfy_root, drive_root / "input")
     link_dir(drive_root / "input", comfy_root / "input")
     (comfy_root / "user/default").mkdir(parents=True, exist_ok=True)
     link_dir(drive_root / "workflows", comfy_root / "user/default/workflows")

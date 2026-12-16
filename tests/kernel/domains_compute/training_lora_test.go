@@ -103,7 +103,8 @@ func TestLoraVPredInvariantsAlphaMaskPrepareAuditCalibrateProposalsAndColabTrain
 	dsRaw, _ := os.ReadFile(prepOut.DatasetConfigPath)
 	mustDoFmt(t, toml.Unmarshal(dsRaw, &dsTOML), "unmarshal dataset.toml: %v")
 	dsBlock := dsTOML["datasets"].([]any)[0].(map[string]any)
-	failIf(t, dsBlock["alpha_mask"] != true, "expected dataset.toml alpha_mask=true, got %+v", dsTOML)
+	dsSubset := dsBlock["subsets"].([]any)[0].(map[string]any)
+	failIf(t, dsBlock["alpha_mask"] != nil || dsSubset["alpha_mask"] != true, "expected dataset.toml alpha_mask=true on subset only, got %+v", dsTOML)
 	var trTOML map[string]map[string]any
 	trRaw, _ := os.ReadFile(prepOut.TrainConfigPath)
 	mustDoFmt(t, toml.Unmarshal(trRaw, &trTOML), "unmarshal train_config.toml: %v")

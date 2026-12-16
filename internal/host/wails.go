@@ -27,12 +27,14 @@ import (
 const fallbackIndexHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Comfy Workbench</title></head><body><div id="root"></div></body></html>`
 
 type DesktopConfig struct {
-	DataDir         string
-	LocalConfigPath string
-	RepoRoot        string
-	DistDir         string
-	Background      bool
-	SelfCheck       bool
+	DataDir             string
+	LocalConfigPath     string
+	RepoRoot            string
+	DistDir             string
+	WebviewUserDataPath string
+	WebviewArgs         string
+	Background          bool
+	SelfCheck           bool
 }
 
 type BootStatusView struct {

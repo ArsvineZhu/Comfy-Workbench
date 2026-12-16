@@ -56,7 +56,8 @@ def resolve_train_env_config(argv: list[str] | None = None) -> TrainEnvConfig:
         p.add_argument(flag, type=pathlib.Path, default=None)
     p.add_argument("--sd-scripts-repo", default=None)
     p.add_argument("--sd-scripts-commit", default=None)
-    args = p.parse_args(argv)
+    # Colab IPython injects `-f <kernel.json>` into sys.argv when exec_script runs inline.
+    args, _ = p.parse_known_args(argv)
     t_path = args.tuning_config or pathlib.Path(os.environ.get("WORKBENCH_TUNING_PATH", str(DEFAULT_TUNING_PATH)))
     tuning: dict[str, object] = {}
     if t_path.is_file():

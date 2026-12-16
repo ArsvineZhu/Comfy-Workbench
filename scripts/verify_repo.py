@@ -228,6 +228,17 @@ def run_scope(scope: Scope, *, final: bool = False) -> list[CheckResult]:
                 "desktop/oxlint",
                 [pnpm, "--dir", dt, "exec", "oxlint", "-c", "../../.oxlintrc.json", "--deny-warnings", "src", "tests"],
             ),
+            run_cmd(
+                "scripts/oxlint-js",
+                [
+                    str(DESKTOP / "node_modules" / ".bin" / ("oxlint.cmd" if os.name == "nt" else "oxlint")),
+                    "-c",
+                    ".oxlintrc.json",
+                    "--deny-warnings",
+                    "scripts/smoke_desktop_probe.js",
+                    "tests/e2e/cua_bridge.js",
+                ],
+            ),
             run_cmd("desktop/knip", [pnpm, "--dir", dt, "exec", "knip", "--production"]),
             run_cmd("desktop/vitest", [pnpm, "--dir", dt, "exec", "vitest", "run"]),
         ]

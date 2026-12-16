@@ -16,116 +16,11 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from . import runner
+from .remote import compose_remote_script
 from .remote_io import has_remote_traceback, parse_marker_json, pick_session
 from .sdk_adapter import ColabCliError
 
 _SAFE_SUFFIX_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
-
-_REMOTE_RUNNER_BODY = r"""
-import base64, hashlib, importlib.util, json, os, pathlib, shutil, subprocess, sys, tarfile, urllib.request
-from PIL import Image
-UA = (
-    'Mozilla/5.0 (compatible; Google-Agent; '
-    '+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)'
-)
-BATCH_DIR = pathlib.Path(_BATCH_DIR_STR)
-try:
-    VISION_ROOT = pathlib.Path('/content/workbench_vision')
-    TOOLCHAIN_TAR = BATCH_DIR / 'tc.tar.gz'
-    SRC_DIR = BATCH_DIR / 'src'
-    if TOOLCHAIN_TAR.is_file():
-        SRC_DIR.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(TOOLCHAIN_TAR, 'r:gz') as tf:
-            tf.extractall(SRC_DIR, filter='data')
-        TOOLCHAIN_TAR.unlink(missing_ok=True)
-    _probe = (
-        "import onnxruntime as o; "
-        "raise SystemExit(0 if 'CUDAExecutionProvider' in o.get_available_providers() else 1)"
-    )
-    if subprocess.run([sys.executable, '-c', _probe], check=False).returncode != 0:
-        subprocess.run([sys.executable, '-m', 'pip', 'uninstall', '-y', '-q', 'onnxruntime'], check=False)
-        subprocess.run(
-            [sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime-gpu', 'pillow', 'numpy'], check=False
-        )
-        if importlib.util.find_spec('onnxruntime') is None:
-            subprocess.run(
-                [sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime', 'pillow', 'numpy'], check=True
-            )
-    DRIVE_MODELS = pathlib.Path('/content/drive/MyDrive/ComfyUI_Cloud/vision_models')
-    LOCAL_CACHE = VISION_ROOT / 'models'
-    MODEL_BASE = DRIVE_MODELS if pathlib.Path('/content/drive/MyDrive').is_dir() else LOCAL_CACHE
-    req = json.loads((BATCH_DIR / 'req.json').read_text(encoding='utf-8'))
-    def ensure_model(key):
-        rel, url, expected_sha = req['modelSpecs'][key]
-        if not rel or rel.startswith('/') or '\\' in rel or any(p in ('', '.', '..') for p in rel.split('/')):
-            raise ValueError(f'Invalid model relPath: {rel}')
-        local_p, drive_p = LOCAL_CACHE / rel, MODEL_BASE / rel
-        if local_p.is_file():
-            return local_p
-        local_p.parent.mkdir(parents=True, exist_ok=True)
-        if drive_p.is_file():
-            shutil.copy2(drive_p, local_p)
-            return local_p
-        tmp = local_p.with_name(f'.{local_p.name}.{os.getpid()}.part')
-        dl_req = urllib.request.Request(url, headers={'User-Agent': UA})
-        with urllib.request.urlopen(dl_req, timeout=120.0) as r, tmp.open('wb') as f:
-            while blk := r.read(1024 * 1024):
-                f.write(blk)
-        if expected_sha and hashlib.sha256(tmp.read_bytes()).hexdigest().lower() != expected_sha.lower():
-            tmp.unlink(missing_ok=True)
-            raise RuntimeError(f'SHA mismatch for {rel}')
-        os.replace(tmp, local_p)
-        if MODEL_BASE != LOCAL_CACHE and pathlib.Path('/content/drive/MyDrive').is_dir():
-            drive_p.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(local_p, drive_p)
-        return local_p
-    sys.path.insert(0, str(SRC_DIR))
-    from workbench_worker.vision.pixai import PixaiOnnxTagger
-    from workbench_worker.vision.u2net import U2NetExtractor
-    from workbench_worker.vision.oklab import analyze_image
-    tagger = PixaiOnnxTagger(
-        ensure_model('pixai_onnx'),
-        ensure_model('pixai_config'),
-        input_side=req.get('inputSide'),
-        num_classes=req.get('numClasses'),
-        prefer_gpu=True,
-    )
-    print(f'[vision] pixai providers={tagger.providers_used}', flush=True)
-    extractor = U2NetExtractor(ensure_model('u2net')) if req.get('useSubjectMask', True) else None
-    raw_t, gen_t, u2_side = float(req['rawThreshold']), float(req['generalThreshold']), req.get('u2netInputSide')
-    results, total_items = {}, len(req['items'])
-    for idx, item in enumerate(req['items'], 1):
-        with Image.open(item['path']) as img:
-            cats = tagger.tag(img, raw_threshold=raw_t, general_threshold=gen_t)
-            palette_payload = mask_b64 = None
-            if req.get('withPalette', False):
-                mask = extractor.extract(img, input_side=u2_side) if extractor is not None else None
-                if mask is not None:
-                    mask_b64 = base64.b64encode(mask.to_png_bytes()).decode('ascii')
-                pal = analyze_image(
-                    img, mask=mask, threshold=float(req['threshold']), color_count=int(req['colorCount'])
-                )
-                sw = [
-                    {'hex': s.color.hex, 'r': s.color.r, 'g': s.color.g, 'b': s.color.b, 'fraction': s.fraction}
-                    for s in pal.palette
-                ]
-                palette_payload = {
-                    'isSubject': pal.is_subject,
-                    'coverage': pal.coverage,
-                    'width': pal.width,
-                    'height': pal.height,
-                    'averageHex': pal.average.hex,
-                    'selectedAverageHex': pal.selected_average.hex,
-                    'swatches': sw,
-                }
-            results[item['id']] = {'categories': cats, 'palette': palette_payload, 'maskPngBase64': mask_b64}
-        print(f'[vision] {idx}/{total_items}', flush=True)
-    print('WORKBENCH_VISION_BEGIN')
-    print(json.dumps(results))
-    print('WORKBENCH_VISION_END')
-finally:
-    shutil.rmtree(BATCH_DIR, ignore_errors=True)
-"""
 
 
 def validate_model_rel_path(rel: str) -> str:
@@ -226,7 +121,7 @@ def run_colab_vision_batch(
     batch_abs_str = batch_abs.as_posix()
     mk_rc, mk_out = runner.exec_script(
         selected.name,
-        f"import pathlib; pathlib.Path({batch_abs_str!r}).mkdir(parents=True, exist_ok=True)",
+        compose_remote_script("fs_ops.py", {"op": "mkdir", "path": batch_abs_str}),
         timeout=query_timeout,
         query_timeout=query_timeout,
         stream=False,
@@ -278,7 +173,7 @@ def run_colab_vision_batch(
             elif not in_json and stripped and on_output is not None:
                 on_output(line)
 
-        script = f"_BATCH_DIR_STR = {batch_abs_str!r}\n{_REMOTE_RUNNER_BODY}\n"
+        script = compose_remote_script("vision_batch.py", {"batch_dir": batch_abs_str}, deps=("runtime_probe.py",))
         rc, output = runner.exec_script(
             selected.name,
             script,
@@ -298,7 +193,7 @@ def run_colab_vision_batch(
             with contextlib.suppress(Exception):
                 _ = runner.exec_script(
                     selected.name,
-                    f"import shutil; shutil.rmtree({batch_abs_str!r}, ignore_errors=True)",
+                    compose_remote_script("fs_ops.py", {"op": "rmtree", "path": batch_abs_str}),
                     timeout=query_timeout,
                     query_timeout=query_timeout,
                     max_retries=0,

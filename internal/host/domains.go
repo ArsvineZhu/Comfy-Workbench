@@ -111,7 +111,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 		colabOpts.ProxyArgs = func(sessionName, sshKeyPath string) []string {
 			args := []string{"-u", "-c", "import sys; from colab_cli.cli import main; sys.exit(main())", "ssh", "--proxy-mode", "--session", sessionName}
 			if strings.TrimSpace(sshKeyPath) != "" {
-				args = append(args, "--ssh-key", sshKeyPath)
+				args = append(args, "--identity", sshKeyPath)
 			}
 			return args
 		}

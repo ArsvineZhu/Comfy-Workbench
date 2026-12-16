@@ -92,7 +92,7 @@ func tailStderrLines(s string, maxLines int) string {
 	if maxLines <= 0 || s == "" {
 		return s
 	}
-	trimmed := strings.TrimRight(s, "\r\n")
+	trimmed := strings.TrimRight(strings.ReplaceAll(s, "\r\n", "\n"), "\r\n")
 	if trimmed == "" {
 		return ""
 	}

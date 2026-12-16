@@ -19,6 +19,7 @@ from workbench_worker.process_utils import child_session, find_tool, run_capture
 from workbench_worker.rpc import WorkerErrorCode
 
 from . import sdk_adapter
+from .remote import compose_remote_script
 
 
 class GpuUnavailableError(sdk_adapter.ColabCliError):
@@ -411,11 +412,7 @@ def check_drive_mounted(
         if (cleaned == "/content/drive/MyDrive" or cleaned.startswith("/content/drive/MyDrive/"))
         else cleaned
     )
-    probe = (
-        f"import os, sys\nmount_base = {base!r}\ndrive_root = {cleaned!r}\nok = os.path.isdir(mount_base)\n"
-        "if ok: os.makedirs(drive_root, exist_ok=True); ok = os.path.isdir(drive_root)\n"
-        "print('DRIVE_MOUNTED_OK' if ok else 'DRIVE_MOUNTED_NO')\nif not ok: sys.exit(2)\n"
-    )
+    probe = compose_remote_script("fs_ops.py", {"op": "check_drive", "mount_base": base, "drive_root": cleaned})
     rc, out = exec_script(
         name,
         probe,

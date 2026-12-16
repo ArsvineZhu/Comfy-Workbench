@@ -208,7 +208,6 @@ type datasetTOMLSubset struct {
 type datasetTOMLBlock struct {
 	Resolution int                 `toml:"resolution"`
 	BatchSize  int                 `toml:"batch_size"`
-	AlphaMask  bool                `toml:"alpha_mask"`
 	Subsets    []datasetTOMLSubset `toml:"subsets"`
 }
 
@@ -223,7 +222,7 @@ func (s *Service) RenderDatasetTOML(plan contract.TrainingPlanView, subsetDir st
 	return toml.Marshal(datasetTOMLDoc{
 		General: datasetTOMLGeneral{EnableBucket: true, MinBucketReso: bucketPrefs.MinSide, MaxBucketReso: bucketPrefs.MaxSide, BucketResoStep: bucketPrefs.Step},
 		Datasets: []datasetTOMLBlock{{
-			Resolution: trainPrefs.Resolution, BatchSize: plan.BatchSize, AlphaMask: alphaMask,
+			Resolution: trainPrefs.Resolution, BatchSize: plan.BatchSize,
 			Subsets: []datasetTOMLSubset{{ImageDir: subsetDir, NumRepeats: 1, CaptionExtension: ".txt", AlphaMask: alphaMask}},
 		}},
 	})

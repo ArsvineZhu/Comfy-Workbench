@@ -526,7 +526,13 @@ def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
             if str(it.get("url", ""))
             and (
                 stage_source == "hf"
-                or (stage_source == "auto" and _as_int(it.get("bytes"), 0) >= tuning.hf_direct_min_bytes)
+                or (
+                    stage_source == "auto"
+                    and (
+                        _as_int(it.get("bytes"), 0) >= tuning.hf_direct_min_bytes
+                        or not (drive_models / _safe_rel(_as_str(it["rel"], "rel"))).is_file()
+                    )
+                )
             )
         ]
         hf_rels = {_as_str(it["rel"]) for it in hf_q}

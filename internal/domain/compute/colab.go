@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"cmp"
 	"comfy-workbench/internal/adapter/colab"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
@@ -8,6 +9,8 @@ import (
 	"comfy-workbench/internal/store"
 	"comfy-workbench/internal/work"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,6 +90,15 @@ func (s *Service) ColabUp(ctx context.Context, access auth.Access, in contract.C
 	return s.work.View(ctx, jobID)
 }
 
+func isColabTooManySessions(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	p := diag.Project(ctx, err).Params
+	return strings.Contains(err.Error(), "TOO_MANY_SESSIONS") || strings.Contains(err.Error(), "HTTP 412") ||
+		p["errorCode"] == "TOO_MANY_SESSIONS" || p["workerErrorCode"] == "TOO_MANY_SESSIONS"
+}
+
 func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error) {
 	if s.client == nil {
 		return nil, diag.NewFault(contract.ErrWorkerUnavailable, "colab worker unavailable", nil)
@@ -95,33 +107,29 @@ func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error)
 	if err := job.Payload(&in); err != nil {
 		return nil, diag.Wrap(err, contract.ErrValidation, "invalid compute.colab.up payload", nil)
 	}
-	prefs := s.cfg.Prefs().Compute
-	compTuning := s.cfg.Tuning().Compute
-	gpu := strings.TrimSpace(in.GPU)
-	if gpu == "" {
-		gpu = prefs.DefaultGpu
-	}
-	sessName := strings.TrimSpace(in.SessionName)
-	if sessName == "" {
-		sessName = "comfy-" + strings.ToLower(gpu)
-	}
-	profile := strings.TrimSpace(in.StageProfile)
-	if profile == "" {
-		profile = prefs.DefaultStageProfile
-	}
-	hooks := colab.HooksForJob(job)
-	retries := compTuning.Colab.GpuRetryAttempts
+	prefs, compTuning := s.cfg.Prefs().Compute, s.cfg.Tuning().Compute
+	gpu := cmp.Or(strings.TrimSpace(in.GPU), prefs.DefaultGpu)
+	sessName := cmp.Or(strings.TrimSpace(in.SessionName), "comfy-"+strings.ToLower(gpu))
+	profile := cmp.Or(strings.TrimSpace(in.StageProfile), prefs.DefaultStageProfile)
+	hooks, retries := colab.HooksForJob(job), compTuning.Colab.GpuRetryAttempts
 	createReq := colab.CreateSessionRequest{
-		Session:       sessName,
-		AssignTimeout: compTuning.Colab.AssignTimeout.Seconds(),
-		QueryTimeout:  compTuning.Colab.QueryTimeout.Seconds(),
-		GPU:           gpu,
-		Retries:       &retries,
+		Session: sessName, AssignTimeout: compTuning.Colab.AssignTimeout.Seconds(),
+		QueryTimeout: compTuning.Colab.QueryTimeout.Seconds(), GPU: gpu, Retries: &retries,
 	}
 	if retryDelay := compTuning.Colab.GpuRetryDelay.Seconds(); retryDelay > 0 {
 		createReq.RetryDelayS = &retryDelay
 	}
 	sess, err := s.client.CreateSession(ctx, createReq, hooks)
+	if isColabTooManySessions(ctx, err) {
+		if sessions, lErr := s.client.ListSessions(ctx, compTuning.Colab.QueryTimeout.Seconds()); lErr == nil {
+			for _, existing := range sessions {
+				if strings.EqualFold(existing.Name, sessName) && (gpu == "" || strings.EqualFold(existing.Hardware, gpu)) {
+					sess, err = existing, nil
+					break
+				}
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +152,7 @@ func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error)
 		if len(extras) == 0 {
 			extras = prefs.DefaultStageExtras
 		}
-		includeDrive := prefs.DefaultStageDriveLoras || in.IncludeDriveLoR
+		includeDrive := in.MountDrive && (prefs.DefaultStageDriveLoras || in.IncludeDriveLoR)
 		if err := s.execStageProfile(ctx, sess.Name, profile, tiers, extras, includeDrive, in.RemotePort, job); err != nil {
 			return nil, err
 		}
@@ -350,19 +358,17 @@ func (s *Service) ColabTunnel(ctx context.Context, _ auth.Access, in contract.Co
 			return contract.ComputeColabTunnelView{}, err
 		}
 	}
+	cOpts := s.client.Options()
+	scriptPath := filepath.Join(cOpts.WorkDir, "python", "workbench_worker", "colab", "remote", "fs_ops.py")
 	if pubRaw, _ := os.ReadFile(keyPath + ".pub"); len(pubRaw) > 0 {
-		qTimeout := s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds()
-		stream := false
-		installPy := fmt.Sprintf(
-			"import pathlib\np = pathlib.Path.home() / '.ssh'\np.mkdir(mode=0o700, parents=True, exist_ok=True)\nak = p / 'authorized_keys'\nkey = %q\nlines = ak.read_text(encoding='utf-8').splitlines() if ak.is_file() else []\nif key not in lines:\n    ak.write_text('\\n'.join([*lines, key]) + '\\n', encoding='utf-8')\nak.chmod(0o600)\n",
-			strings.TrimSpace(string(pubRaw)),
-		)
-		_, _ = s.client.Exec(ctx, colab.ExecRequest{
-			Session:      sessName,
-			Script:       installPy,
-			QueryTimeout: &qTimeout,
-			Stream:       &stream,
-		}, nil)
+		if scriptSrc, rErr := os.ReadFile(scriptPath); rErr == nil {
+			if cfgJSON, mErr := json.Marshal(map[string]string{"op": "install_ssh_key", "public_key": strings.TrimSpace(string(pubRaw))}); mErr == nil {
+				qTimeout, stream := s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds(), false
+				cfgLine := fmt.Sprintf(`_CFG_B64 = %q`, base64.StdEncoding.EncodeToString(cfgJSON))
+				installPy := strings.Replace(string(scriptSrc), `_CFG_B64 = ""`, cfgLine, 1)
+				_, _ = s.client.Exec(ctx, colab.ExecRequest{Session: sessName, Script: installPy, QueryTimeout: &qTimeout, Stream: &stream}, nil)
+			}
+		}
 	}
 	prefs := s.cfg.Prefs().Compute
 	tunComp := s.cfg.Tuning().Compute
@@ -371,7 +377,6 @@ func (s *Service) ColabTunnel(ctx context.Context, _ auth.Access, in contract.Co
 	if remoteAddr == "" {
 		remoteAddr = fmt.Sprintf("127.0.0.1:%d", prefs.Local.Port)
 	}
-	cOpts := s.client.Options()
 	s.mu.Lock()
 	prev := s.tunnels[sessName]
 	delete(s.tunnels, sessName)

@@ -1,17 +1,23 @@
 from __future__ import annotations
 
+import base64
 import contextlib
+import io
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
+import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
 from typing import cast
 
 DEFAULT_TUNING_PATH = pathlib.Path("/content/workbench_tuning.json")
+_fcntl = None if sys.platform == "win32" else __import__("fcntl")
 _GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
 
@@ -138,6 +144,16 @@ def restore_comfy(saved: tuple[list[str], str] | None) -> None:
             )
 
 
+def is_train_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        raw = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    return bool(raw) and "run_train" in raw.replace(b"\x00", b" ").decode("utf-8", errors="replace")
+
+
 def probe_venv_torch(venv_python: pathlib.Path) -> str:
     if not venv_python.is_file():
         return "venv=missing"
@@ -156,3 +172,118 @@ def probe_venv_torch(venv_python: pathlib.Path) -> str:
         return f"torch={i.get('torch')} cuda={i.get('cuda')} flash_sdp={i.get('flash_sdp')} tf32={i.get('tf32')}"
     except (OSError, ValueError, subprocess.SubprocessError):
         return "torch=probe-error"
+
+
+def load_cfg_b64(raw_b64: str) -> dict[str, object]:
+    if not raw_b64:
+        raise RuntimeError("Missing injected _CFG_B64")
+    if not isinstance(decoded := json.loads(base64.b64decode(raw_b64).decode("utf-8")), dict):
+        raise TypeError("Expected mapping payload")
+    return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
+
+
+def as_str(val: object, ctx: str = "value") -> str:
+    if not isinstance(val, str):
+        raise TypeError(f"Expected string for {ctx}")
+    return val
+
+
+def as_str_list(val: object) -> list[str]:
+    return [str(x) for x in cast("list[object]", val)] if isinstance(val, list) else []
+
+
+def as_dict_list(val: object) -> list[dict[str, object]]:
+    if not isinstance(val, list):
+        return []
+    return [
+        {str(k): v for k, v in cast("dict[object, object]", it).items()}
+        for it in cast("list[object]", val)
+        if isinstance(it, dict)
+    ]
+
+
+def resolve_drive_root(cfg: dict[str, object], *, default_fallback: bool = False) -> pathlib.Path:
+    drive_root = pathlib.Path(as_str(cfg["drive_root"], "drive_root"))
+    if drive_root.exists():
+        return drive_root
+    if bool(cfg.get("allow_local_fallback", default_fallback)) or not str(drive_root).startswith("/content/drive"):
+        if str(drive_root).startswith("/content/drive"):
+            drive_root = pathlib.Path("/content/comfy_workspace")
+        drive_root.mkdir(parents=True, exist_ok=True)
+        return drive_root
+    raise RuntimeError(f"Google Drive not mounted at {drive_root} — run colab drivemount first")
+
+
+def is_stager_active(lock_path: pathlib.Path) -> bool:
+    if _fcntl is None or not lock_path.exists():
+        return False
+    fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        _fcntl.flock(fd, _fcntl.LOCK_UN)
+        return False
+    except (BlockingIOError, OSError):
+        return sys.exc_info()[0] is BlockingIOError
+    finally:
+        os.close(fd)
+
+
+def extract_tar_b64_safe(tar_b64: str, dest_dir: pathlib.Path) -> None:
+    tmp_dir = dest_dir.parent / f".{dest_dir.name}.stage.{os.getpid()}"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(tar_b64)), mode="r:gz") as tf:
+            extract_tar_safe(tf, tmp_dir)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp_dir.resolve()), str(dest_dir))
+    finally:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def resolve_lora_roots(drive_raw: str, lora_raw: str | None = None) -> tuple[pathlib.Path, pathlib.Path]:
+    drive_root = pathlib.Path(drive_raw)
+    lora_root = pathlib.Path(lora_raw) if lora_raw is not None else (drive_root / "LoRA_Projects")
+    if not pathlib.Path("/content/drive/MyDrive").is_dir():
+        if str(drive_root).startswith("/content/drive"):
+            drive_root = pathlib.Path("/content/comfy_workspace")
+        if str(lora_root).startswith("/content/drive"):
+            lora_root = drive_root / "LoRA_Projects"
+    return drive_root, lora_root
+
+
+def read_train_pid(work_dir: pathlib.Path) -> tuple[bool, int | None]:
+    if (pid_file := work_dir / "train.pid").is_file():
+        with contextlib.suppress(OSError, ValueError):
+            if (pid_val := int(pid_file.read_text(encoding="utf-8").strip())) > 0:
+                return is_train_pid_alive(pid_val), pid_val
+    return False, None
+
+
+def collect_checkpoints(*dirs: pathlib.Path) -> list[str]:
+    ckpts: set[str] = set()
+    for cdir in dirs:
+        if cdir.is_dir():
+            ckpts.update(e.name for e in cdir.glob("*.safetensors") if e.is_file())
+    return sorted(ckpts)
+
+
+def extract_tar_safe(tf: tarfile.TarFile, dest_dir: pathlib.Path) -> None:
+    dest_resolved = dest_dir.resolve()
+    dest_resolved.mkdir(parents=True, exist_ok=True)
+    for member in tf.getmembers():
+        if member.issym() or member.islnk():
+            continue
+        target = (dest_resolved / member.name).resolve()
+        if target != dest_resolved and dest_resolved not in target.parents:
+            raise ValueError(f"Unsafe tar member path: {member.name}")
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif member.isfile():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if (extracted := tf.extractfile(member)) is not None:
+                with extracted, open(target, "wb") as out_fh:
+                    shutil.copyfileobj(extracted, out_fh)

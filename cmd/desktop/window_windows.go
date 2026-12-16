@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/host"
 	"context"
@@ -31,8 +32,8 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 	}
 	winOpts := application.WindowsOptions{
 		DisableQuitOnLastWindowClosed: true,
-		WebviewUserDataPath:           strings.TrimSpace(os.Getenv("WEBVIEW2_USER_DATA_FOLDER")),
-		AdditionalBrowserArgs:         strings.Fields(os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")),
+		WebviewUserDataPath:           cmp.Or(strings.TrimSpace(cfg.WebviewUserDataPath), strings.TrimSpace(os.Getenv("WEBVIEW2_USER_DATA_FOLDER"))),
+		AdditionalBrowserArgs:         strings.Fields(cmp.Or(strings.TrimSpace(cfg.WebviewArgs), strings.TrimSpace(os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")))),
 	}
 	app := application.New(application.Options{
 		Name: "Comfy Workbench", Description: "Comfy Workbench Desktop Host",

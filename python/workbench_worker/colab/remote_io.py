@@ -16,33 +16,13 @@ from pathlib import Path, PurePosixPath
 from typing import IO, Protocol, cast
 
 from . import runner
+from .remote import read_remote_script
 from .runner import SessionInfo
 from .sdk_adapter import ColabCliError
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _IPYTHON_TRACEBACK_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")
 _PART_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-
-_CLEAR_REMOTE_SSH_SCRIPT = """import contextlib, os, signal, subprocess, time
-rows, listeners = [], set()
-for raw in subprocess.check_output(["ps", "-eo", "pid=,ppid=,comm=,args="], text=True).splitlines():
-    p = raw.strip().split(None, 3)
-    if len(p) == 4 and p[0].isdigit() and p[1].isdigit():
-        pid, ppid, comm, args = int(p[0]), int(p[1]), p[2], p[3]
-        if comm == "sshd" or args.split(None, 1)[0].endswith("/sshd") or args.startswith("sshd:"):
-            is_l = "[listener]" in args or "-D" in args.split()
-            if is_l: listeners.add(pid)
-            rows.append((pid, ppid, args, is_l))
-workers = [
-    pid for pid, ppid, a, is_l in rows
-    if not is_l and pid not in listeners and (ppid in listeners or a.startswith("sshd:"))
-]
-for sig, wait in ((signal.SIGTERM, 0.5), (signal.SIGKILL, 0.0)):
-    for pid in workers:
-        with contextlib.suppress(OSError): os.kill(pid, sig)
-    if workers and wait: time.sleep(wait)
-print(f"CLEARED_SSHD_WORKERS {len(workers)}")
-"""
 
 
 def _validate_part_prefix(raw: str) -> str:
@@ -102,7 +82,7 @@ def clear_remote_ssh_sessions(
 ) -> int:
     rc, out = runner.exec_script(
         session,
-        _CLEAR_REMOTE_SSH_SCRIPT,
+        read_remote_script("clear_ssh_workers.py"),
         timeout=query_timeout,
         query_timeout=query_timeout,
         max_retries=4,

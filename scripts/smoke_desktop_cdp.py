@@ -135,7 +135,11 @@ class CdpWebSocket:
                     isinstance(inner := cast("dict[str, object]", p).get("entry"), dict)
                     and cast("dict[str, object]", inner).get("level") == "error"
                 ):
-                    self.uncaught_errors.append(str(cast("dict[str, object]", inner).get("text", "console error")))
+                    entry_map = cast("dict[str, object]", inner)
+                    msg_txt = str(entry_map.get("text", "console error"))
+                    if entry_url := str(entry_map.get("url") or ""):
+                        msg_txt = f"{msg_txt} [{entry_url}]"
+                    self.uncaught_errors.append(msg_txt)
             elif msg.get("id") == req_id:
                 if "error" in msg:
                     raise RuntimeError(f"CDP {method} failed: {msg['error']}")
@@ -150,24 +154,7 @@ class CdpWebSocket:
         return {}
 
 
-SMOKE_JS_PROBE = f"""(async () => {{
-  const booted = document.readyState === "complete" && Boolean(document.querySelector("#root"));
-  let s = {{ kind: "unknown", build: "" }}, mediaCode = -1;
-  try {{
-    const args = {{ "call-id": "cdp-1", methodName: "main.DesktopBridge.BootStatus", args: [] }};
-    const headers = {{ "Content-Type": "application/json", "x-wails-client-id": "cdp-smoke" }};
-    const body = JSON.stringify({{ object: 0, method: 0, args }});
-    const rpc = await fetch("/wails/runtime", {{ method: "POST", headers, body }});
-    if (rpc.ok) {{ const p = await rpc.json(); s = p?.status ?? p ?? s; }}
-  }} catch {{}}
-  try {{ mediaCode = (await fetch("/_wb/media/thumb/{ZERO_SHA}")).status; }} catch {{}}
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const c1 = document.querySelector("canvas")?.toDataURL?.() ?? "static";
-  await new Promise((r) => setTimeout(r, 40));
-  const c2 = document.querySelector("canvas")?.toDataURL?.() ?? "static";
-  return {{ booted, statusKind: String(s?.kind ?? ""), build: String(s?.build ?? ""),
-    hasVersion: Boolean(s && ("version" in s)), mediaCode, reducedStatic: reduced && c1 === c2 }};
-}})()"""
+_PROBE_JS_PATH = Path(__file__).with_name("smoke_desktop_probe.js")
 
 
 def run_cdp_session_checks(ws_url: str) -> CdpSmokeReport:
@@ -176,13 +163,18 @@ def run_cdp_session_checks(ws_url: str) -> CdpSmokeReport:
         for m in ("Runtime.enable", "Log.enable"):
             cdp.call(m)
         cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
-        p = cdp.eval_json(SMOKE_JS_PROBE)
+        probe_src = _PROBE_JS_PATH.read_text(encoding="utf-8").strip()
+        p = cdp.eval_json(f"{probe_src}\ncwSmokeProbe({json.dumps(ZERO_SHA)});")
         booted = bool(p.get("booted"))
         kind = str(p.get("statusKind", ""))
         build = str(p.get("build", ""))
         reduced = bool(p.get("reducedStatic"))
         media = mr if isinstance(mr := p.get("mediaCode", 0), int) and not isinstance(mr, bool) else 0
-        errs = [*cdp.uncaught_errors, *(["HostStatus returned forbidden version field"] if p.get("hasVersion") else [])]
+        # Exclude Wails v3 desktop optional /wails/custom.js 404 and the probe's own ZERO_SHA 404.
+        real_errors = [
+            e for e in cdp.uncaught_errors if "/wails/custom.js" not in e and f"/_wb/media/thumb/{ZERO_SHA}" not in e
+        ]
+        errs = [*real_errors, *(["HostStatus returned forbidden version field"] if p.get("hasVersion") else [])]
         ok = booted and not errs and kind == "ready" and bool(build) and media in {200, 403, 404} and reduced
         return CdpSmokeReport(ok, booted, tuple(errs), kind, build, media, reduced)
     finally:
@@ -200,22 +192,40 @@ def main(argv: list[str] | None = None) -> int:
     tmp_dir = cast("tempfile.TemporaryDirectory[str] | None", None)
     try:
         if args.binary is not None:
-            tmp_dir = tempfile.TemporaryDirectory(prefix="cw-cdp-smoke-")
+            tmp_dir = tempfile.TemporaryDirectory(prefix="cw-cdp-smoke-", ignore_cleanup_errors=True)
+            wv_dir = str(Path(tmp_dir.name) / "wv2")
+            wv_args = f"--remote-debugging-port={args.cdp_port} --remote-allow-origins=*"
+            data_dir = str(Path(tmp_dir.name) / "data")
             env = {
                 **os.environ,
-                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={args.cdp_port}",
-                "WEBVIEW2_USER_DATA_FOLDER": str(Path(tmp_dir.name) / "wv2"),
-                "WORKBENCH_DATA_DIR": str(Path(tmp_dir.name) / "data"),
+                "WORKBENCH_WEBVIEW_USER_DATA_DIR": wv_dir,
+                "WORKBENCH_WEBVIEW_ARGS": wv_args,
+                "WORKBENCH_DATA_DIR": data_dir,
             }
-            proc = subprocess.Popen([str(args.binary.resolve())], cwd=str(args.binary.resolve().parent), env=env)
+            proc = subprocess.Popen(
+                [
+                    str(args.binary.resolve()),
+                    "--data-dir",
+                    data_dir,
+                    "--webview-user-data-dir",
+                    wv_dir,
+                    "--webview-args",
+                    wv_args,
+                ],
+                cwd=str(args.binary.resolve().parent),
+                env=env,
+            )
         base_url = str(args.cdp_url) if args.cdp_url else f"http://127.0.0.1:{args.cdp_port}"
         rep = run_cdp_session_checks(discover_cdp_page_ws_url(base_url, float(args.timeout)))
         print(
             json.dumps(
                 {
                     "ok": rep.ok,
+                    "booted": rep.window_booted,
+                    "kind": rep.ipc_status_kind,
                     "build": rep.ipc_build,
                     "media": rep.media_probe_status,
+                    "reducedStatic": rep.reduced_motion_static,
                     "errors": list(rep.uncaught_errors),
                 }
             )
@@ -223,8 +233,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if rep.ok else 1
     finally:
         if proc is not None:
-            proc.terminate()
-            proc.wait(timeout=10)
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+            else:
+                proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
         if tmp_dir is not None:
             tmp_dir.cleanup()
 

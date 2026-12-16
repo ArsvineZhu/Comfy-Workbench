@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import base64
 import io
 import json
@@ -16,18 +17,24 @@ from unittest import mock
 from PIL import Image
 
 from workbench_worker.colab import cloud_comfy, cloud_lora, cloud_vision, runner, sdk_adapter
-from workbench_worker.colab.cloud_lora_templates import LORA_TRAIN_LAUNCH_TEMPLATE, LORA_TRAIN_SYNC_TEMPLATE
+from workbench_worker.colab.remote import compose_remote_script, lora_train_launch, runtime_probe
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SIM_WORKER = _REPO_ROOT / "tests" / "sim" / "sim_colab_worker.py"
 _COLAB_SCHEMA = Path(__file__).resolve().parent.parent / "workbench_worker" / "schemas" / "colab_rpc.schema.json"
 
 
-def _extract_injected_cfg(script: str) -> dict[str, object]:
+def _try_extract_injected_cfg(script: str) -> dict[str, object] | None:
     for line in script.splitlines():
         if line.startswith('_CFG_B64 = "') and line.endswith('"'):
             raw_b64 = line.removeprefix('_CFG_B64 = "').removesuffix('"')
-            return cast("dict[str, object]", json.loads(base64.b64decode(raw_b64).decode("utf-8")))
+            return cast("dict[str, object]", json.loads(base64.b64decode(raw_b64).decode("utf-8"))) if raw_b64 else None
+    return None
+
+
+def _extract_injected_cfg(script: str) -> dict[str, object]:
+    if (cfg := _try_extract_injected_cfg(script)) is not None:
+        return cfg
     raise AssertionError("Missing _CFG_B64 assignment in generated remote script")
 
 
@@ -45,7 +52,8 @@ class ColabHardeningTests(unittest.TestCase):
 
         def fake_exec(_sess: str, script: str, **_kwargs: object) -> tuple[int, str]:
             seen_scripts.append(script)
-            if "TRAIN_ENV_OK" in script:
+            cfg = _try_extract_injected_cfg(script)
+            if cfg is not None and cfg.get("op") == "check_paths" and cfg.get("ok_marker") == "TRAIN_ENV_OK":
                 return 0, "TRAIN_ENV_OK\n"
             return (
                 0,
@@ -282,8 +290,13 @@ class ColabHardeningTests(unittest.TestCase):
                     exec_timeout=120.0,
                 )
             self.assertEqual(len(scripts_run), 3)
-            self.assertIn("_workbench_vision_", scripts_run[0])
-            self.assertIn("shutil.rmtree('/content/_workbench_vision_", scripts_run[2])
+            mk_cfg = _extract_injected_cfg(scripts_run[0])
+            rm_cfg = _extract_injected_cfg(scripts_run[2])
+            self.assertEqual(mk_cfg.get("op"), "mkdir")
+            self.assertIn("_workbench_vision_", str(mk_cfg.get("path")))
+            self.assertEqual(rm_cfg.get("op"), "rmtree")
+            self.assertTrue(str(rm_cfg.get("path")).startswith("/content/_workbench_vision_"))
+            self.assertEqual(rm_cfg.get("path"), mk_cfg.get("path"))
 
     def test_lora_toml_section_rewriter_tuning_overwrite_pid_cmdline_and_checkpoint_sync(self) -> None:
         sample_toml = '[network_arguments]\noutput_dir = "keep_me"\n\n[saving_arguments]\noutput_dir = "/old/path"\n'
@@ -309,19 +322,14 @@ class ColabHardeningTests(unittest.TestCase):
         with self.assertRaises(sdk_adapter.ColabCliError):
             cloud_lora.validate_checkpoint_basename("../escape.safetensors")
 
-        ns: dict[str, object] = {}
-        exec(compile(LORA_TRAIN_LAUNCH_TEMPLATE.split("if __name__")[0], "<launch>", "exec"), ns)  # noqa: S102
-        atomic_write = ns["_atomic_write_tuning"]
-        pid_alive = ns["_is_train_pid_alive"]
-        assert callable(atomic_write) and callable(pid_alive)
         with tempfile.TemporaryDirectory() as tmp:
             tuning = Path(tmp) / "workbench_tuning.json"
             tuning.write_text('{"minFreeVramMib": 14000, "customKey": 7}', encoding="utf-8")
-            atomic_write(tuning, 18000)
+            lora_train_launch.atomic_write_tuning(tuning, 18000)
             updated_doc = cast("dict[str, object]", json.loads(tuning.read_text(encoding="utf-8")))
             self.assertEqual(updated_doc["minFreeVramMib"], 18000)
             self.assertEqual(updated_doc["customKey"], 7)
-        self.assertFalse(bool(pid_alive(os.getpid())))
+        self.assertFalse(runtime_probe.is_train_pid_alive(os.getpid()))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -332,26 +340,61 @@ class ColabHardeningTests(unittest.TestCase):
             lora_root = drive_root / "LoRA_Projects"
             lora_root.mkdir(parents=True)
             (root / "nvme").mkdir()
-            sync_src = LORA_TRAIN_SYNC_TEMPLATE.replace(
-                'pathlib.Path("/content/lora_work")', f"pathlib.Path({(root / 'work').as_posix()!r})"
-            ).replace(
-                'pathlib.Path("/content/models_nvme/loras")', f"pathlib.Path({(root / 'nvme' / 'loras').as_posix()!r})"
+            sync_src = (
+                compose_remote_script(
+                    "lora_train_sync.py",
+                    {
+                        "project_name": "demo",
+                        "lora_root": lora_root.as_posix(),
+                        "drive_root": drive_root.as_posix(),
+                        "checkpoint": "demo-000010.safetensors",
+                        "tail_lines": 50,
+                    },
+                    deps=("runtime_probe.py",),
+                )
+                .replace('pathlib.Path("/content/lora_work")', f"pathlib.Path({(root / 'work').as_posix()!r})")
+                .replace(
+                    'pathlib.Path("/content/models_nvme/loras")',
+                    f"pathlib.Path({(root / 'nvme' / 'loras').as_posix()!r})",
+                )
             )
-            injected = cloud_comfy.inject_cfg_b64(
-                sync_src,
-                {
-                    "project_name": "demo",
-                    "lora_root": lora_root.as_posix(),
-                    "drive_root": drive_root.as_posix(),
-                    "checkpoint": "demo-000010.safetensors",
-                    "tail_lines": 50,
-                },
-            )
-            cp = subprocess.run([sys.executable, "-c", injected], capture_output=True, text=True, check=True)
+            cp = subprocess.run([sys.executable, "-c", sync_src], capture_output=True, text=True, check=True)
             sync_out = cast("dict[str, object]", json.loads(cp.stdout.strip()))
             self.assertEqual(sync_out["syncedCheckpoint"], "demo-000010.safetensors")
             self.assertTrue((drive_root / "models" / "loras" / "demo-000010.safetensors").is_file())
             self.assertTrue((root / "nvme" / "loras" / "demo-000010.safetensors").is_symlink())
+
+    def test_remote_scripts_are_standalone_files_and_free_of_inline_templates(self) -> None:
+        colab_dir = Path(__file__).resolve().parent.parent / "workbench_worker" / "colab"
+        remote_dir = colab_dir / "remote"
+        remote_files = sorted(remote_dir.glob("*.py"))
+        self.assertGreaterEqual(len(remote_files), 12)
+        for script_path in remote_files:
+            compile(script_path.read_text(encoding="utf-8"), str(script_path), "exec")
+        for entry in (
+            "lora_readiness.py",
+            "lora_train_launch.py",
+            "lora_train_sync.py",
+            "stage_prompt_ide.py",
+            "vision_batch.py",
+            "sync_share_url.py",
+            "setup.py",
+            "link_and_start.py",
+            "fetch_hf_models.py",
+        ):
+            bundled = compose_remote_script(entry, {"ok": True}, deps=("runtime_probe.py",))
+            compile(bundled, entry, "exec")
+        compile(compose_remote_script("fs_ops.py", {"op": "mkdir", "path": "/tmp/x"}), "fs_ops.py", "exec")
+        for py_path in sorted(colab_dir.glob("*.py")):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value.splitlines()) >= 4:
+                    text = node.value
+                    self.assertNotRegex(
+                        text,
+                        r"(?m)^\s*(from __future__ import|def [a-z_]+\(|import [a-z_]+)",
+                        f"Inline script string forbidden in {py_path.name}",
+                    )
 
     def test_sim_colab_worker_matches_schema_confirm_only_mount_errors_and_checkpoint_sync(self) -> None:
         schema = cast("dict[str, object]", json.loads(_COLAB_SCHEMA.read_text(encoding="utf-8")))

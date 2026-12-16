@@ -54,7 +54,7 @@ func normalizeOptions(opts Options) Options {
 		opts.ProxyArgs = func(sessionName, sshKeyPath string) []string {
 			args := []string{"ssh", "--proxy-mode", "--session", sessionName}
 			if strings.TrimSpace(sshKeyPath) != "" {
-				args = append(args, "--ssh-key", sshKeyPath)
+				args = append(args, "--identity", sshKeyPath)
 			}
 			return args
 		}

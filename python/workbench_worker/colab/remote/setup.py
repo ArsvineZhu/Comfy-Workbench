@@ -1,34 +1,26 @@
 from __future__ import annotations
 
-import base64
-import io
 import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
-import tarfile
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import cast
 
-_fcntl = None if sys.platform == "win32" else __import__("fcntl")
+from .runtime_probe import (
+    as_dict_list,
+    as_str,
+    as_str_list,
+    extract_tar_b64_safe,
+    is_stager_active,
+    load_cfg_b64,
+    resolve_drive_root,
+)
+
 _CFG_B64 = ""
 _GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
-
-
-def _load_cfg() -> dict[str, object]:
-    if not _CFG_B64:
-        raise RuntimeError("Missing injected _CFG_B64")
-    if not isinstance(decoded := json.loads(base64.b64decode(_CFG_B64).decode("utf-8")), dict):
-        raise TypeError("Expected mapping payload")
-    return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
-
-
-def _as_str(val: object, ctx: str = "value") -> str:
-    if not isinstance(val, str):
-        raise TypeError(f"Expected string for {ctx}")
-    return val
 
 
 def _safe_node_name(raw: str, ctx: str = "node_name") -> str:
@@ -38,62 +30,10 @@ def _safe_node_name(raw: str, ctx: str = "node_name") -> str:
     return clean
 
 
-def _as_str_list(val: object) -> list[str]:
-    return [str(x) for x in cast("list[object]", val)] if isinstance(val, list) else []
-
-
-def _extract_bundled_tar_b64(tar_b64: str, dest_dir: pathlib.Path) -> None:
-    raw = base64.b64decode(tar_b64)
-    tmp_dir = dest_dir.parent / f".{dest_dir.name}.stage.{os.getpid()}"
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir)
-    tmp_resolved = tmp_dir.resolve()
-    tmp_resolved.mkdir(parents=True, exist_ok=True)
-    try:
-        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
-            for member in tf.getmembers():
-                if member.issym() or member.islnk():
-                    continue
-                target = (tmp_resolved / member.name).resolve()
-                if target != tmp_resolved and tmp_resolved not in target.parents:
-                    raise ValueError(f"Unsafe tar member path: {member.name}")
-                if member.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                elif member.isfile():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    extracted = tf.extractfile(member)
-                    if extracted is not None:
-                        with extracted, open(target, "wb") as out_fh:
-                            shutil.copyfileobj(extracted, out_fh)
-        if dest_dir.exists():
-            shutil.rmtree(dest_dir)
-        dest_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(tmp_resolved), str(dest_dir))
-    finally:
-        if tmp_resolved.exists():
-            shutil.rmtree(tmp_resolved, ignore_errors=True)
-
-
 def sync_local_node(src_dir: pathlib.Path, dst_dir: pathlib.Path) -> None:
     if dst_dir.exists():
         shutil.rmtree(dst_dir)
     shutil.copytree(src_dir, dst_dir, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
-
-
-def _is_stager_active(lock_path: pathlib.Path) -> bool:
-    if _fcntl is None or not lock_path.exists():
-        return False
-    fd = os.open(lock_path, os.O_RDONLY)
-    try:
-        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-        _fcntl.flock(fd, _fcntl.LOCK_UN)
-        return False
-    except BlockingIOError:
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
 
 
 def _launch_background_stager(
@@ -103,7 +43,7 @@ def _launch_background_stager(
         return
     work_dir = nvme_models_dir.parent
     work_dir.mkdir(parents=True, exist_ok=True)
-    if _is_stager_active(work_dir / ".nvme_stager.lock"):
+    if is_stager_active(work_dir / ".nvme_stager.lock"):
         print("[stager] Background NVMe promotion already active.", flush=True)
         return
     stager_py = work_dir / "_nvme_stager.py"
@@ -174,35 +114,26 @@ def _install_dependencies(comfy_root: pathlib.Path, node_pip_deps: list[str]) ->
 
 
 def main() -> int:
-    cfg = _load_cfg()
-    drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
-    comfy_root = pathlib.Path(_as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
-    nvme_dir = pathlib.Path(_as_str(cfg.get("remote_nvme_models", "/content/models_nvme"), "remote_nvme_models"))
-    pin = bool(cfg.get("pin_commits", True))
-    c_repo = _as_str(cfg["comfyui_repo"], "comfyui_repo")
-    c_sha = _as_str(cfg["comfyui_commit"], "comfyui_commit")
-    raw_cn = cfg.get("custom_nodes")
-    custom_nodes = (
-        [
-            {str(k): v for k, v in cast("dict[object, object]", it).items()}
-            for it in cast("list[object]", raw_cn)
-            if isinstance(it, dict)
-        ]
-        if isinstance(raw_cn, list)
-        else []
-    )
-    for spec in custom_nodes:
-        spec["name"] = _safe_node_name(_as_str(spec["name"], "name"), "custom_node")
-    bundled = [
-        _safe_node_name(n, "bundled_node") for n in (_as_str_list(cfg.get("bundled_nodes")) or ["ComfyUI-Prompt-IDE"])
-    ]
-    if not drive_root.exists():
-        print(f"Google Drive not mounted at {drive_root} — run colab drivemount first", file=sys.stderr)
+    cfg = load_cfg_b64(_CFG_B64)
+    try:
+        drive_root = resolve_drive_root(cfg, default_fallback=False)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
         return 1
+    comfy_root = pathlib.Path(as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
+    nvme_dir = pathlib.Path(as_str(cfg.get("remote_nvme_models", "/content/models_nvme"), "remote_nvme_models"))
+    pin = bool(cfg.get("pin_commits", True))
+    c_repo, c_sha = as_str(cfg["comfyui_repo"], "comfyui_repo"), as_str(cfg["comfyui_commit"], "comfyui_commit")
+    custom_nodes = as_dict_list(cfg.get("custom_nodes"))
+    for spec in custom_nodes:
+        spec["name"] = _safe_node_name(as_str(spec["name"], "name"), "custom_node")
+    bundled = [
+        _safe_node_name(n, "bundled_node") for n in (as_str_list(cfg.get("bundled_nodes")) or ["ComfyUI-Prompt-IDE"])
+    ]
     if isinstance(pi_b64 := cfg.get("prompt_ide_tar_b64"), str) and pi_b64:
         pi_dest = drive_root / "local_custom_nodes" / "ComfyUI-Prompt-IDE"
         if not (pi_dest / "__init__.py").is_file():
-            _extract_bundled_tar_b64(pi_b64, pi_dest)
+            extract_tar_b64_safe(pi_b64, pi_dest)
     tuning_path: pathlib.Path | None = None
     if isinstance(tr := cfg.get("tuning"), dict):
         comfy_root.parent.mkdir(parents=True, exist_ok=True)
@@ -235,12 +166,12 @@ def main() -> int:
         nf: dict[Future[str], str] = {
             pool.submit(
                 _sync_git_repo,
-                nodes_target / _as_str(s["name"]),
-                _as_str(s["repo"]),
-                _as_str(s["commit"]),
+                nodes_target / as_str(s["name"]),
+                as_str(s["repo"]),
+                as_str(s["commit"]),
                 pin_commits=pin,
                 recursive=bool(s.get("recursive", False)),
-            ): _as_str(s["name"])
+            ): as_str(s["name"])
             for s in custom_nodes
         }
         comfy_head = cf.result()
@@ -251,19 +182,19 @@ def main() -> int:
     cn_dir.mkdir(parents=True, exist_ok=True)
     if fresh:
         for s in custom_nodes:
-            if (dst := cn_dir / (nm := _as_str(s["name"]))).exists():
+            if (dst := cn_dir / (nm := as_str(s["name"]))).exists():
                 shutil.rmtree(dst)
             shutil.move(str(temp_stage / nm), str(dst))
         shutil.rmtree(temp_stage, ignore_errors=True)
     for s in custom_nodes:
-        print(f"  [OK] {(nm := _as_str(s['name']))} @ {node_shas[nm]}", flush=True)
+        print(f"  [OK] {(nm := as_str(s['name']))} @ {node_shas[nm]}", flush=True)
     for nm in bundled:
         if staged_plugins.get(nm) and (sp := plugins_stage / nm).is_dir():
             if (dp := cn_dir / nm).exists():
                 shutil.rmtree(dp)
             shutil.move(str(sp), str(dp))
     shutil.rmtree(plugins_stage, ignore_errors=True)
-    _install_dependencies(comfy_root, _as_str_list(cfg.get("node_pip_deps")))
+    _install_dependencies(comfy_root, as_str_list(cfg.get("node_pip_deps")))
     print("SETUP_COMPLETE", flush=True)
     return 0
 

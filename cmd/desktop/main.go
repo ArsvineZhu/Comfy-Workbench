@@ -18,6 +18,8 @@ func runDesktop(args []string) int {
 	fs.StringVar(&cfg.LocalConfigPath, "local-config", "", "local.toml override path")
 	fs.StringVar(&cfg.RepoRoot, "repo-root", "", "repository or portable root path")
 	fs.StringVar(&cfg.DistDir, "dist-dir", os.Getenv("WORKBENCH_DIST_DIR"), "frontend dist directory")
+	fs.StringVar(&cfg.WebviewUserDataPath, "webview-user-data-dir", os.Getenv("WORKBENCH_WEBVIEW_USER_DATA_DIR"), "WebView2 user data directory override")
+	fs.StringVar(&cfg.WebviewArgs, "webview-args", os.Getenv("WORKBENCH_WEBVIEW_ARGS"), "space-separated WebView2 browser arguments")
 	fs.BoolVar(&cfg.Background, "background", false, "start hidden in system tray")
 	fs.BoolVar(&cfg.SelfCheck, "self-check", false, "verify bridge and exit")
 	if err := fs.Parse(args); err != nil {

@@ -6,13 +6,7 @@ from pathlib import PurePosixPath
 from typing import cast
 
 from . import cloud_comfy, runner, sdk_adapter
-from .cloud_lora_templates import (
-    LORA_READINESS_HARNESS,
-    LORA_TRAIN_LAUNCH_TEMPLATE,
-    LORA_TRAIN_SYNC_TEMPLATE,
-    rewrite_toml_string_key,
-    validate_checkpoint_basename,
-)
+from .remote.lora_train_launch import rewrite_toml_string_key
 
 __all__ = [
     "lora_fetch_models",
@@ -22,6 +16,13 @@ __all__ = [
     "rewrite_toml_string_key",
     "validate_checkpoint_basename",
 ]
+
+
+def validate_checkpoint_basename(raw: str) -> str:
+    clean = raw.strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean or clean in {".", ".."}:
+        raise sdk_adapter.ColabCliError(f"Invalid checkpoint basename: {raw!r}", error_code="INVALID_INPUT")
+    return clean
 
 
 def lora_readiness(
@@ -40,15 +41,8 @@ def lora_readiness(
         "drive_root": cloud_comfy.normalize_remote_posix_path(drive_root),
         "lora_root": cloud_comfy.normalize_remote_posix_path(lora_root),
     }
-    template = cloud_comfy.read_remote_script("runtime_probe.py") + LORA_READINESS_HARNESS
-    script = cloud_comfy.inject_cfg_b64(template, payload)
-    rc, out = runner.exec_script(
-        session,
-        script,
-        query_timeout=query_timeout,
-        stream=False,
-        cancel_event=cancel_event,
-    )
+    script = cloud_comfy.compose_remote_script("lora_readiness.py", payload, deps=("runtime_probe.py",))
+    rc, out = runner.exec_script(session, script, query_timeout=query_timeout, stream=False, cancel_event=cancel_event)
     if rc != 0:
         raise sdk_adapter.ColabCliError(f"LoRA readiness probe failed (exit={rc}): {out.strip()}")
     parsed = cloud_comfy.parse_last_json_object(out)
@@ -77,7 +71,7 @@ def lora_fetch_models(
         "verify_existing_sha256": verify_existing_sha256,
         "hf_models": hf_models,
     }
-    script = cloud_comfy.inject_cfg_b64(cloud_comfy.read_remote_script("fetch_hf_models.py"), payload)
+    script = cloud_comfy.compose_remote_script("fetch_hf_models.py", payload, deps=("runtime_probe.py",))
     rc, out = runner.exec_script(
         session,
         script,
@@ -125,18 +119,17 @@ def lora_train_start(
                         if save_as := str(tbl.get("save_as") or "").strip():
                             base_model = save_as
                         break
-    env_check = (
-        "import pathlib; "
-        "ok = pathlib.Path('/content/lora_train_venv/bin/accelerate').is_file() "
-        "and pathlib.Path('/content/sd-scripts/sdxl_train_network.py').is_file(); "
-        "print('TRAIN_ENV_OK' if ok else 'TRAIN_ENV_MISSING')"
+    env_check = cloud_comfy.compose_remote_script(
+        "fs_ops.py",
+        {
+            "op": "check_paths",
+            "paths": ["/content/lora_train_venv/bin/accelerate", "/content/sd-scripts/sdxl_train_network.py"],
+            "ok_marker": "TRAIN_ENV_OK",
+            "missing_marker": "TRAIN_ENV_MISSING",
+        },
     )
     chk_rc, chk_out = runner.exec_script(
-        session,
-        env_check,
-        query_timeout=query_timeout,
-        stream=False,
-        cancel_event=cancel_event,
+        session, env_check, query_timeout=query_timeout, stream=False, cancel_event=cancel_event
     )
     logs: list[str] = []
     if chk_rc != 0 or "TRAIN_ENV_OK" not in chk_out:
@@ -168,8 +161,9 @@ def lora_train_start(
         "total_steps": total_steps,
         "runtime_probe_src": cloud_comfy.read_remote_script("runtime_probe.py"),
         "run_train_src": cloud_comfy.read_remote_script("run_train.py"),
+        "train_supervisor_src": cloud_comfy.read_remote_script("train_supervisor.py"),
     }
-    launch_script = cloud_comfy.inject_cfg_b64(LORA_TRAIN_LAUNCH_TEMPLATE, payload)
+    launch_script = cloud_comfy.compose_remote_script("lora_train_launch.py", payload, deps=("runtime_probe.py",))
     rc, out = runner.exec_script(
         session,
         launch_script,
@@ -212,16 +206,11 @@ def lora_train_sync(
         "checkpoint": selected_ckpt,
         "tail_lines": max(1, tail_lines),
     }
-    script = cloud_comfy.inject_cfg_b64(LORA_TRAIN_SYNC_TEMPLATE, payload)
-    rc, out = runner.exec_script(
-        session,
-        script,
-        query_timeout=query_timeout,
-        stream=False,
-        cancel_event=cancel_event,
-    )
+    script = cloud_comfy.compose_remote_script("lora_train_sync.py", payload, deps=("runtime_probe.py",))
+    rc, out = runner.exec_script(session, script, query_timeout=query_timeout, stream=False, cancel_event=cancel_event)
     if rc != 0:
-        raise sdk_adapter.ColabCliError(f"LoRA training sync failed (exit={rc}): {out.strip()}")
+        err_code = "INVALID_INPUT" if "not found" in out.lower() else "TRANSIENT_NETWORK"
+        raise sdk_adapter.ColabCliError(f"LoRA training sync failed (exit={rc}): {out.strip()}", error_code=err_code)
     parsed = cloud_comfy.parse_last_json_object(out)
     if parsed is None:
         raise sdk_adapter.ColabCliError("LoRA training sync returned malformed JSON output.")
