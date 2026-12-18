@@ -234,6 +234,7 @@ const (
 
 type SceneOverride struct {
 	WardrobeMode       WardrobeMode `json:"wardrobeMode"`
+	WardrobeDisabled   bool         `json:"wardrobeDisabled,omitempty"`
 	WardrobeTokens     []TagToken   `json:"wardrobeTokens"`
 	SuppressedTokenIDs []string     `json:"suppressedTokenIds"`
 }

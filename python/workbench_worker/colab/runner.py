@@ -298,13 +298,18 @@ def create_session(
                 res.returncode, f"{res.stdout or ''}\n{res.stderr or ''}".strip(), args=args, gpu=gpu
             )
             return
-        except GpuUnavailableError:
+        except (GpuUnavailableError, AssignmentUncertainError) as exc:
+            if isinstance(exc, AssignmentUncertainError):
+                with contextlib.suppress(sdk_adapter.ColabCliError, OSError):
+                    if any(
+                        s.name == name
+                        for s in list_sessions(query_timeout=min(30.0, assign_timeout), cancel_event=cancel_event)
+                    ):
+                        return
             if attempt + 1 >= attempts or retry_delay_s is None:
                 raise
             if on_output is not None:
-                on_output(
-                    f"[colab] GPU unavailable (attempt {attempt + 1}/{attempts}); retrying in {retry_delay_s:.1f}s..."
-                )
+                on_output(f"[colab] GPU retry ({attempt + 1}/{attempts}) in {retry_delay_s:.1f}s: {exc}")
             if cancel_event is not None:
                 if cancel_event.wait(retry_delay_s):
                     raise sdk_adapter.ColabCliError("Colab command cancelled.", error_code="CANCELLED") from None

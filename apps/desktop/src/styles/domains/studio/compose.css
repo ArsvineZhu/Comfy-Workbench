@@ -315,16 +315,50 @@
     color: var(--fg-muted);
   }
 
+  .studio-inherited-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding-block-start: 0.5rem;
+  }
+
+  .studio-inherited-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+  }
+
+  .studio-inherited-group__head {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+
+  .studio-inherited-group__label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg-secondary);
+    white-space: nowrap;
+  }
+
+  .studio-inherited-group__polarity {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--geist-red);
+    white-space: nowrap;
+  }
+
+  .studio-inherited-group__rule {
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--border-hairline);
+  }
+
   .studio-inherited-card__tokens {
     display: flex;
     flex-wrap: wrap;
     gap: 0.375rem;
-    padding-block-start: 0.375rem;
-  }
-
-  .studio-inherited-chip__source {
-    font-size: 10px;
-    color: var(--fg-muted);
   }
 
   .studio-provenance-pill {
@@ -333,18 +367,19 @@
     line-height: 1.25;
   }
 
-  .studio-wardrobe-hint {
-    display: flex;
-    flex-wrap: wrap;
+  .studio-wardrobe-toggle {
+    display: inline-flex;
+    align-items: center;
     gap: 0.375rem;
     font-size: 11px;
-    color: var(--fg-muted);
+    color: var(--fg-secondary);
+    cursor: pointer;
   }
 
-  .studio-wardrobe-inherited-preview {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    color: var(--fg-secondary);
+  .studio-wardrobe-divider {
+    width: 1px;
+    height: 1rem;
+    background: var(--border-hairline);
   }
 
   .studio-quick-add {

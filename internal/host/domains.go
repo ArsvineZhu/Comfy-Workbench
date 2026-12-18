@@ -69,8 +69,9 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	repoRoot := resolveWorkspaceRoot(m.repoRoot)
 	visionDir := filepath.Join(rt.DataDir, "models", "vision")
 	localPaths := external.LoadLocalPaths(rt.LocalConfigPath, repoRoot)
-	comfyRoot := cmp.Or(strings.TrimSpace(os.Getenv("WORKBENCH_COMFY_ROOT")), localPaths.ComfyRoot)
+	comfyRoot := resolveComfyRoot(repoRoot, rt.DataDir, localPaths.ComfyRoot)
 	pyPath := resolveWorkerPython(repoRoot, localPaths.PythonExe)
+	comfyPyPath := resolveComfyPython(comfyRoot, localPaths.PythonExe, pyPath)
 	colabProxyPath := resolveColabProxyExe(repoRoot, pyPath)
 	tun := rt.Config.Tuning()
 	stderrLimit := int(tun.External.Process.StderrRing) << 10
@@ -146,7 +147,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 		Models:    &hostComputeModelsBridge{models: modelsSvc},
 		RepoRoot:  repoRoot,
 		ComfyRoot: comfyRoot,
-		PythonExe: pyPath,
+		PythonExe: comfyPyPath,
 	})
 	assetPort := &hostAssetPortBridge{assets: assetsSvc}
 	visionSvc := vision.New(rt.DataDir, repoRoot, rt.DB, rt.Blobs, rt.Work, rt.Config, visionClient, vision.Deps{
@@ -245,6 +246,101 @@ func resolveWorkspaceRoot(explicit string) string {
 		}
 	}
 	return "."
+}
+
+func isRegularFile(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func normalizeComfyRoot(dir string) string {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return ""
+	}
+	if isRegularFile(filepath.Join(clean, "main.py")) {
+		return clean
+	}
+	nested := filepath.Join(clean, "ComfyUI")
+	if isRegularFile(filepath.Join(nested, "main.py")) {
+		return nested
+	}
+	return ""
+}
+
+func resolveComfyRoot(repoRoot, dataDir, localConfigComfyRoot string) string {
+	candidates := []string{
+		strings.TrimSpace(os.Getenv("WORKBENCH_COMFY_ROOT")),
+		strings.TrimSpace(localConfigComfyRoot),
+		filepath.Join(repoRoot, "runtime", "ComfyUI"),
+		filepath.Join(dataDir, "runtime", "ComfyUI"),
+	}
+	if runtime.GOOS == "windows" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			installsDir := filepath.Join(localAppData, "Comfy-Desktop", "ComfyUI-Installs")
+			candidates = append(candidates, filepath.Join(installsDir, "ComfyUI"))
+			if entries, err := os.ReadDir(installsDir); err == nil {
+				for _, entry := range entries {
+					if entry.IsDir() {
+						candidates = append(candidates, filepath.Join(installsDir, entry.Name()))
+					}
+				}
+			}
+		}
+	}
+	for _, cand := range candidates {
+		if found := normalizeComfyRoot(cand); found != "" {
+			return found
+		}
+	}
+	return cmp.Or(strings.TrimSpace(os.Getenv("WORKBENCH_COMFY_ROOT")), strings.TrimSpace(localConfigComfyRoot))
+}
+
+func isValidVenvPython(path string) bool {
+	if !isRegularFile(path) {
+		return false
+	}
+	return isRegularFile(filepath.Join(filepath.Dir(filepath.Dir(path)), "pyvenv.cfg"))
+}
+
+func resolveComfyPython(comfyRoot, localConfigPython, workerPython string) string {
+	if envPy := strings.TrimSpace(os.Getenv("WORKBENCH_COMFY_PYTHON")); isRegularFile(envPy) {
+		return envPy
+	}
+	var venvCandidates, fileCandidates []string
+	if cleanRoot := strings.TrimSpace(comfyRoot); cleanRoot != "" {
+		if runtime.GOOS == "windows" {
+			venvCandidates = append(venvCandidates,
+				filepath.Join(cleanRoot, ".venv", "Scripts", "python.exe"),
+				filepath.Join(cleanRoot, "venv", "Scripts", "python.exe"),
+				filepath.Join(cleanRoot, ".venv.torch-backup", "Scripts", "python.exe"),
+			)
+			fileCandidates = append(fileCandidates,
+				filepath.Join(cleanRoot, "python_embeded", "python.exe"),
+				filepath.Join(filepath.Dir(cleanRoot), "python_embeded", "python.exe"),
+			)
+		} else {
+			venvCandidates = append(venvCandidates,
+				filepath.Join(cleanRoot, ".venv", "bin", "python"),
+				filepath.Join(cleanRoot, "venv", "bin", "python"),
+			)
+		}
+	}
+	for _, cand := range venvCandidates {
+		if isValidVenvPython(cand) {
+			return cand
+		}
+	}
+	fileCandidates = append(fileCandidates, strings.TrimSpace(localConfigPython), strings.TrimSpace(workerPython))
+	for _, cand := range fileCandidates {
+		if isRegularFile(cand) {
+			return cand
+		}
+	}
+	return strings.TrimSpace(workerPython)
 }
 
 func resolveWorkerPython(repoRoot, localConfigPython string) string {

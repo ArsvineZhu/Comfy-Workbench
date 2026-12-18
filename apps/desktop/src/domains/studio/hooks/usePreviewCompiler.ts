@@ -255,7 +255,9 @@ export function usePreviewCompiler(options: {
     return map;
   }, [compiled.negativeTokens, compiled.positiveTokens]);
   const inheritedEntries = useMemo(() => {
-    const pos = compiled.positiveTokens.filter((e) => e.layer === "preset" || e.layer === "shared");
+    const pos = compiled.positiveTokens.filter(
+      (e) => (e.layer === "preset" || e.layer === "shared") && e.sharedKey !== "wardrobe",
+    );
     const neg = compiled.negativeTokens.filter((e) => e.layer === "preset" || e.layer === "shared");
     const all = [...pos, ...neg];
     const suppressedCount = all.filter((e) => e.suppressed).length;

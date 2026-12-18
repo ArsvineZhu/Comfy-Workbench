@@ -423,24 +423,28 @@ impact = "TCP port of the local ComfyUI server."
 [[setting]]
 key = "compute.colab.gpuRetryAttempts"
 kind = "int"
-default = 3
+default = 12
 min = 0.0
-max = 32.0
+max = 200.0
 step = 1.0
-carrier = "tuning"
-audience = "internal"
+carrier = "preferences"
+audience = "owner"
 effect = "nextOperation"
+surface = "compute.routing"
+widget = "preset"
+presets = [3.0, 12.0, 30.0, 60.0]
 impact = "Maximum retries when acquiring a remote Colab GPU runtime."
 
 [[setting]]
 key = "compute.colab.gpuRetryDelay"
 kind = "duration"
 default = "5s"
-min = 0.5
-max = 300.0
-carrier = "tuning"
-audience = "internal"
+min = 1.0
+max = 120.0
+carrier = "preferences"
+audience = "owner"
 effect = "nextOperation"
+surface = "compute.routing"
 impact = "Backoff delay between remote GPU allocation attempts."
 
 [[setting]]

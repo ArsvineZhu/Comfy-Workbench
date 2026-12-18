@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -111,12 +112,12 @@ func (s *Service) runColabUpJob(ctx context.Context, job *work.Job) (any, error)
 	gpu := cmp.Or(strings.TrimSpace(in.GPU), prefs.DefaultGpu)
 	sessName := cmp.Or(strings.TrimSpace(in.SessionName), "comfy-"+strings.ToLower(gpu))
 	profile := cmp.Or(strings.TrimSpace(in.StageProfile), prefs.DefaultStageProfile)
-	hooks, retries := colab.HooksForJob(job), compTuning.Colab.GpuRetryAttempts
+	hooks, retries := colab.HooksForJob(job), prefs.Colab.GpuRetryAttempts
 	createReq := colab.CreateSessionRequest{
 		Session: sessName, AssignTimeout: compTuning.Colab.AssignTimeout.Seconds(),
 		QueryTimeout: compTuning.Colab.QueryTimeout.Seconds(), GPU: gpu, Retries: &retries,
 	}
-	if retryDelay := compTuning.Colab.GpuRetryDelay.Seconds(); retryDelay > 0 {
+	if retryDelay := prefs.Colab.GpuRetryDelay.Seconds(); retryDelay > 0 {
 		createReq.RetryDelayS = &retryDelay
 	}
 	sess, err := s.client.CreateSession(ctx, createReq, hooks)
@@ -327,6 +328,13 @@ func (s *Service) ColabTunnel(ctx context.Context, _ auth.Access, in contract.Co
 	sessName, err := s.resolveSessionName(ctx, in.SessionName)
 	if err != nil {
 		return contract.ComputeColabTunnelView{}, err
+	}
+	sessions, listErr := s.client.ListSessions(ctx, s.cfg.Tuning().Compute.Colab.QueryTimeout.Seconds())
+	if listErr != nil {
+		return contract.ComputeColabTunnelView{}, listErr
+	}
+	if !slices.ContainsFunc(sessions, func(it colab.SessionInfo) bool { return strings.EqualFold(it.Name, sessName) }) {
+		return contract.ComputeColabTunnelView{}, diag.NewFault(contract.ErrNotFound, "colab session does not exist; create a GPU session first", map[string]any{"session": sessName})
 	}
 	sessMu := s.sessionTunnelMutex(sessName)
 	sessMu.Lock()

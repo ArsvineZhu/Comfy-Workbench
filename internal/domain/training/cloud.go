@@ -117,6 +117,13 @@ func (s *Service) runColabTrainJob(ctx context.Context, job *work.Job) (any, err
 	if err := job.Payload(&in); err != nil {
 		return nil, diag.Wrap(err, contract.ErrValidation, "invalid lora.colab.train payload", nil)
 	}
+	st, stErr := s.deps.Colab.ColabSessionState(ctx, in.SessionName)
+	if stErr != nil {
+		return nil, stErr
+	}
+	if !st.SessionAvailable || st.Hardware == "" || strings.EqualFold(st.Hardware, "CPU") || strings.EqualFold(st.Hardware, "NONE") {
+		return nil, diag.NewFault(contract.ErrGpuUnavailable, "active Colab session has no GPU; provision an L4/A100 runtime first", map[string]any{"session": st.SessionName, "hardware": st.Hardware})
+	}
 	detail, err := s.GetProject(ctx, auth.Access{}, in.ProjectName)
 	if err != nil {
 		return nil, err
@@ -144,6 +151,7 @@ func (s *Service) runColabTrainJob(ctx context.Context, job *work.Job) (any, err
 	}
 	cloudPrefs := s.cfg.Prefs().Lora.Cloud
 	modelURL, modelSHA := s.resolveBaseModelSpec(ctx, detail.Summary.BaseModel)
+	job.Progress(contract.JobProgress{Kind: "training", Phase: "launch", Message: "starting remote training..."})
 	startRes, err := s.deps.Colab.LoraTrainStart(ctx, colab.LoraTrainStartRequest{
 		Session:        in.SessionName,
 		ProjectName:    prep.ProjectName,

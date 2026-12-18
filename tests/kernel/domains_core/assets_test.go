@@ -30,10 +30,12 @@ func TestAssetsPNGMetaDedupFailClosedMediaProposalsAndOrphanGC(t *testing.T) {
 	)
 	imgPath := filepath.Join(env.dir, "sample.png")
 	must(t, os.WriteFile(imgPath, pngBytes, 0o600))
+	must(t, os.WriteFile(filepath.Join(env.dir, "sample.txt"), []byte("\ufeffashley_sp, 1girl, solo\n"), 0o600))
 	impOut := callOp[assets.ImportAssetsOutput](t, env.cat, owner, "assets.import", assets.ImportAssetsInput{Path: imgPath})
 	failIf(t, len(impOut.Items) != 1, "expected 1 imported asset, got %d", len(impOut.Items))
 	det := impOut.Items[0]
 	sha := det.Summary.SHA256
+	failIf(t, impOut.SidecarCaptions[sha] != "ashley_sp, 1girl, solo", "expected sidecar caption for %s, got %q", sha, impOut.SidecarCaptions[sha])
 	failIf(t, det.Summary.Width != 640 || det.Summary.Height != 480 || det.PromptMeta["prompt"] == nil || det.PromptMeta["workflow"] == nil || det.PromptMeta["parameters"] == nil, "unexpected PNG dimensions or metadata: %+v %+v", det.Summary, det.PromptMeta)
 	upDet := callOp[contract.AssetDetail](t, env.cat, owner, "assets.upload", assets.UploadAssetInput{DataB64: base64.StdEncoding.EncodeToString(pngBytes), SourceName: "dup.png"})
 	listed := callOp[assets.ListAssetsOutput](t, env.cat, owner, "assets.list", assets.ListAssetsInput{})

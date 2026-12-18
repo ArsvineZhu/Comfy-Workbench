@@ -4,8 +4,10 @@ import type {
   ColorCalibrationReport,
   DatasetAuditReport,
   JobView,
+  LoraItemSeed,
   LoraPreparedDatasetView,
   LoraProjectConfig,
+  LoraProjectDetail,
   QuickTagGroup,
   TaggedEvent,
   TrainingPlanView,
@@ -39,6 +41,32 @@ import { type LoraSectionTab } from "./loraTypes";
 
 export interface LoraWorkspaceViewProps {
   readonly initialProjectName?: string | null;
+}
+
+function fileStemLower(name: string): string {
+  return name.replace(/\.[^.]+$/, "").toLowerCase();
+}
+
+function buildImportItemSeed(
+  detail: LoraProjectDetail,
+  sha256: string,
+  groupFolder: string,
+  sidecarCaption?: string,
+): LoraItemSeed {
+  const existing = detail.items.find((item) => item.sha256 === sha256);
+  const captionOverride =
+    sidecarCaption && sidecarCaption.trim() !== ""
+      ? sidecarCaption.trim()
+      : existing?.captionOverride;
+  return {
+    sha256,
+    groupFolder,
+    excluded: existing?.excluded ?? false,
+    ...(captionOverride ? { captionOverride } : {}),
+    ...(existing?.maskRects && existing.maskRects.length > 0
+      ? { maskRects: existing.maskRects }
+      : {}),
+  };
 }
 
 export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceViewProps) {
@@ -377,21 +405,36 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               onUploadSampleFiles={(files, groupFolder) =>
                 guarded(async () => {
                   const targetProject = detail.summary.name;
-                  const shas: string[] = [];
-                  for (const f of Array.from(files).filter((x) => x.type.startsWith("image/"))) {
+                  const allFiles = Array.from(files);
+                  const captionMap = new Map<string, string>();
+                  for (const txtFile of allFiles.filter((x) =>
+                    x.name.toLowerCase().endsWith(".txt"),
+                  )) {
+                    const text = (await txtFile.text()).replace(/^\ufeff/, "").trim();
+                    if (text) captionMap.set(fileStemLower(txtFile.name), text);
+                  }
+                  const uploaded = new Map<string, string | undefined>();
+                  for (const f of allFiles.filter(
+                    (x) => x.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(x.name),
+                  )) {
                     const up = await uploadAssetMut.mutateAsync({
                       sourceName: f.name,
                       dataB64: await blobToBase64(f),
                       originKind: "lora",
                     });
-                    shas.push(up.summary.sha256);
+                    const caption = captionMap.get(fileStemLower(f.name));
+                    if (!uploaded.has(up.summary.sha256) || caption) {
+                      uploaded.set(up.summary.sha256, caption);
+                    }
                   }
-                  if (shas.length > 0) {
+                  if (uploaded.size > 0) {
                     const res = await batchUpsertMut.mutateAsync({
                       projectName: targetProject,
-                      items: shas.map((sha256) => ({ sha256, groupFolder, excluded: false })),
+                      items: Array.from(uploaded.entries()).map(([sha256, caption]) =>
+                        buildImportItemSeed(detail, sha256, groupFolder, caption),
+                      ),
                     });
-                    notifyOrProposal(res, t("lora.toast.batchImported", { count: shas.length }));
+                    notifyOrProposal(res, t("lora.toast.batchImported", { count: uploaded.size }));
                   }
                 })
               }
@@ -399,15 +442,19 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
                 guarded(async () => {
                   const targetProject = detail.summary.name;
                   const collected = [...shas];
+                  let sidecarCaptions: Record<string, string> = {};
                   if (paths.length > 0) {
                     const imp = await importAssetMut.mutateAsync({ paths, originKind: "lora" });
+                    sidecarCaptions = imp.sidecarCaptions ?? {};
                     for (const a of imp.items) collected.push(a.summary.sha256);
                   }
                   const unique = [...new Set(collected)];
                   if (unique.length === 0) return;
                   const res = await batchUpsertMut.mutateAsync({
                     projectName: targetProject,
-                    items: unique.map((sha256) => ({ sha256, groupFolder, excluded: false })),
+                    items: unique.map((sha256) =>
+                      buildImportItemSeed(detail, sha256, groupFolder, sidecarCaptions[sha256]),
+                    ),
                   });
                   notifyOrProposal(res, t("lora.toast.batchImported", { count: unique.length }));
                 })

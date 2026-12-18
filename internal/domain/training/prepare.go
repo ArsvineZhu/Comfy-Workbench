@@ -52,7 +52,6 @@ func (s *Service) prepareWithPlan(ctx context.Context, access auth.Access, in co
 	}
 	blacklist := s.buildBlacklistSet(detail.Config)
 	trigger := strings.TrimSpace(detail.Summary.TriggerWord)
-	triggerNorm := normalizeTagToken(trigger)
 	activeImages := 0
 	maskedImages := 0
 	for idx, item := range detail.Items {
@@ -92,7 +91,7 @@ func (s *Service) prepareWithPlan(ctx context.Context, access auth.Access, in co
 		if err := store.CommitBytes(filepath.Join(subsetDir, stem+".png"), pngBytes); err != nil {
 			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 		}
-		caption := cleanItemCaption(itemCaptionTokens(item), trigger, triggerNorm, blacklist)
+		caption := cleanItemCaption(itemCaptionTokens(item), trigger, blacklist)
 		if err := store.CommitBytes(filepath.Join(subsetDir, stem+".txt"), []byte(caption)); err != nil {
 			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 		}
@@ -170,11 +169,13 @@ func isPNGHeader(raw []byte) bool {
 	return len(raw) >= (1<<3) && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4e && raw[1+2] == 0x47
 }
 
-func cleanItemCaption(tokens []string, trigger, triggerNorm string, blacklist map[string]bool) string {
+func cleanItemCaption(tokens []string, trigger string, blacklist map[string]bool) string {
 	seen := map[string]bool{}
 	out := []string{}
-	if trigger != "" && triggerNorm != "" {
-		seen[triggerNorm], out = true, append(out, trigger)
+	for _, trigTok := range contract.ParsePromptTokens(trigger) {
+		if norm := normalizeTagToken(trigTok); norm != "" && !seen[norm] {
+			seen[norm], out = true, append(out, trigTok)
+		}
 	}
 	for _, rawTok := range tokens {
 		trimmed := strings.TrimSpace(rawTok)

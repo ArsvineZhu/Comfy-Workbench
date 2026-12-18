@@ -356,6 +356,7 @@ export function ScenePromptEditor({
           destinations={destinations}
           onChange={(nextOverride) => onUpdateScene((cur) => ({ ...cur, override: nextOverride }))}
           onMoveToken={handleMoveToken}
+          onToggleSuppress={handleToggleSuppressInherited}
         />
         <div className="studio-sections-stack">
           {scene.sections.map((section, idx) => (

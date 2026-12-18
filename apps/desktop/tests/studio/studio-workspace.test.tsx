@@ -472,11 +472,11 @@ describe("StudioWorkspaceView compose, diagnostics, showTagTranslations, single-
     expect(muteBtn).toBeTruthy();
     await act(async () => muteBtn!.click());
     await flushAsync(110);
-    const replaceWardrobeBtn = Array.from(
-      container.querySelectorAll<HTMLButtonElement>("button"),
-    ).find((b) => b.textContent?.includes("Replace for scene"));
-    expect(replaceWardrobeBtn).toBeTruthy();
-    await act(async () => replaceWardrobeBtn!.click());
+    const inheritWardrobeToggle = container.querySelector<HTMLInputElement>(
+      "input[role='switch'][aria-label='Inherit defaults']",
+    );
+    expect(inheritWardrobeToggle).toBeTruthy();
+    await act(async () => inheritWardrobeToggle!.click());
     await flushAsync(110);
     const afterWardrobeCalls = callOpMock.mock.calls.filter(
       ([op]) => op === "scene.previewCompile",

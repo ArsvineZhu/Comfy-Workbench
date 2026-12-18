@@ -186,18 +186,19 @@ func (s *Service) compileThreeLayerPrompt(ctx context.Context, col *contract.Pro
 		addList(preset.StyleTokens, "preset", lbl, "positive", "", "", true)
 		addList(preset.NegativeTokens, "preset", lbl, "negative", "", "", true)
 	}
+	wardrobeDisabled := scene != nil && scene.Override.WardrobeDisabled
 	if col != nil {
 		addList(col.Shared.Triggers, "shared", "shared.triggers", "positive", "", "triggers", true)
 		addList(col.Shared.Style, "shared", "shared.style", "positive", "", "style", true)
 		addList(col.Shared.Character, "shared", "shared.character", "positive", "", "character", true)
-		if wardrobeMode != contract.WardrobeReplace {
-			addList(col.Shared.Wardrobe, "shared", "shared.wardrobe", "positive", "", "wardrobe", true)
-		}
-		if wardrobeMode == contract.WardrobeReplace || wardrobeMode == contract.WardrobePatch {
+		if !wardrobeDisabled {
+			if wardrobeMode != contract.WardrobeReplace {
+				addList(col.Shared.Wardrobe, "shared", "shared.wardrobe", "positive", "", "wardrobe", true)
+			}
 			addList(sceneWardrobe, "scene", "scene.wardrobe", "positive", "", "wardrobe", false)
 		}
 		addList(col.Shared.Negative, "shared", "shared.negative", "negative", "", "negative", true)
-	} else if wardrobeMode == contract.WardrobeReplace || wardrobeMode == contract.WardrobePatch {
+	} else if !wardrobeDisabled {
 		addList(sceneWardrobe, "scene", "scene.wardrobe", "positive", "", "wardrobe", false)
 	}
 	if scene != nil {

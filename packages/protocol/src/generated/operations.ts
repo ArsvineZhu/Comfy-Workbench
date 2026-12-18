@@ -95,6 +95,7 @@ export interface ImportAssetsInput {
 
 export interface ImportAssetsOutput {
   readonly items: readonly (AssetDetail)[];
+  readonly sidecarCaptions?: Record<string, string>;
 }
 
 export interface ListAssetsInput {
@@ -302,6 +303,7 @@ export interface TagSection {
 
 export interface SceneOverride {
   readonly wardrobeMode: Contracts.WardrobeMode;
+  readonly wardrobeDisabled?: boolean;
   readonly wardrobeTokens: readonly (TagToken)[];
   readonly suppressedTokenIds: readonly (string)[];
 }

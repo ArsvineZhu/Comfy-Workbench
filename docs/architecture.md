@@ -12,7 +12,7 @@ comfy-workbench/
 ├── pnpm-workspace.yaml         # Frontend & generated TS protocol workspace
 ├── pyproject.toml              # Python 3.12+ workspace, ruff & strict basedpyright config
 ├── config/registry.toml        # Single source of truth for settings, thresholds, timeouts & ports
-├── manifest.toml               # Pinned ComfyUI 0.47.3, 37 models, ONNX vision assets & bundled nodes
+├── manifest.toml               # Pinned ComfyUI 0.49.2, 37 models, ONNX vision assets & bundled nodes
 ├── cmd/
 │   ├── workbench/              # Sole CLI entrypoint (Named Pipe / Unix Domain Socket client + host runner)
 │   └── desktop/                # Wails v3 Windows WebView2 GUI shell & main.DesktopBridge RPC surface

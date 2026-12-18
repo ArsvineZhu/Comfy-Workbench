@@ -71,7 +71,7 @@ export function LoraCreateProjectDialog({
         </DialogHeader>
         <div className="space-y-3 text-xs">
           <div className="space-y-1">
-            <span className="text-[var(--fg-secondary)]">{t("lora.create.name")}</span>
+            <span className="block text-[var(--fg-secondary)]">{t("lora.create.name")}</span>
             <Input
               value={createForm.name}
               onChange={(e) => {
@@ -85,7 +85,7 @@ export function LoraCreateProjectDialog({
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <span className="text-[var(--fg-secondary)]">{t("lora.create.preset")}</span>
+              <span className="block text-[var(--fg-secondary)]">{t("lora.create.preset")}</span>
               <SegmentedControl<LoraPresetKind>
                 size="sm"
                 value={createForm.preset}
@@ -99,7 +99,7 @@ export function LoraCreateProjectDialog({
             </div>
 
             <div className="space-y-1">
-              <span className="text-[var(--fg-secondary)]">{t("lora.create.predType")}</span>
+              <span className="block text-[var(--fg-secondary)]">{t("lora.create.predType")}</span>
               <SegmentedControl<LoraPredictionKind>
                 size="sm"
                 value={createForm.predictionType}
@@ -116,7 +116,7 @@ export function LoraCreateProjectDialog({
           </div>
 
           <div className="space-y-1">
-            <span className="text-[var(--fg-secondary)]">{t("lora.create.baseModel")}</span>
+            <span className="block text-[var(--fg-secondary)]">{t("lora.create.baseModel")}</span>
             {baseModels.length > 0 ? (
               <Select
                 value={createForm.baseModel}
@@ -124,7 +124,7 @@ export function LoraCreateProjectDialog({
                   setCreateForm((prev) => ({
                     ...prev,
                     baseModel,
-                    predictionType: isVPredModelName(baseModel) ? "vpred" : prev.predictionType,
+                    predictionType: isVPredModelName(baseModel) ? "vpred" : "eps",
                   }))
                 }
               >
@@ -147,7 +147,7 @@ export function LoraCreateProjectDialog({
                   setCreateForm((prev) => ({
                     ...prev,
                     baseModel,
-                    predictionType: isVPredModelName(baseModel) ? "vpred" : prev.predictionType,
+                    predictionType: isVPredModelName(baseModel) ? "vpred" : "eps",
                   }));
                 }}
                 aria-label={t("lora.create.baseModel")}
@@ -156,7 +156,7 @@ export function LoraCreateProjectDialog({
           </div>
 
           <div className="space-y-1">
-            <span className="text-[var(--fg-secondary)]">{t("lora.create.trigger")}</span>
+            <span className="block text-[var(--fg-secondary)]">{t("lora.create.trigger")}</span>
             <Input
               value={createForm.triggerWord}
               onChange={(e) => {

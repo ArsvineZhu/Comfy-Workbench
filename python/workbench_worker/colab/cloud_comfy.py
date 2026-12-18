@@ -17,7 +17,7 @@ from .remote import compose_remote_script, read_remote_script
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 _DEFAULT_COMFY_REPO = "https://github.com/Comfy-Org/ComfyUI.git"
-_DEFAULT_COMFY_COMMIT = "e99239bf30d448c613b640a05e352dfe41d3834f"
+_DEFAULT_COMFY_COMMIT = "7eab59be245c66aeed421b7999020c748e44399a"
 _PROMPT_IDE_EXCLUDED_PARTS = frozenset(
     {"__pycache__", "tests", "user", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 )

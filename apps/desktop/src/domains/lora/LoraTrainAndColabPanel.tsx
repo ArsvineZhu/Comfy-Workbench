@@ -204,17 +204,28 @@ export function LoraTrainAndColabPanel({
                   <span className="lora-readiness__item-val">{chk.val}</span>
                 </span>
               ))}
-              {readiness.gpuName ? (
-                <span className="lora-readiness__item" data-ready="true">
-                  <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--geist-green)]" />
-                  <span className="font-mono">
-                    {t("loraReadiness.vramFree", {
-                      gpu: readiness.gpuName,
-                      gb: (readiness.vramFreeMib / 1024).toFixed(1),
-                    })}
-                  </span>
-                </span>
-              ) : null}
+              {readiness.gpuName
+                ? (() => {
+                    const hasGpu =
+                      !/^(cpu|none)$/i.test(readiness.gpuName.trim()) &&
+                      (readiness.vramTotalMib > 0 || readiness.vramFreeMib > 0);
+                    return (
+                      <span className="lora-readiness__item" data-ready={hasGpu}>
+                        {hasGpu ? (
+                          <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--geist-green)]" />
+                        ) : (
+                          <AlertCircle className="h-3 w-3 shrink-0 text-[var(--geist-amber)]" />
+                        )}
+                        <span className="font-mono">
+                          {t("loraReadiness.vramFree", {
+                            gpu: readiness.gpuName,
+                            gb: (readiness.vramFreeMib / 1024).toFixed(1),
+                          })}
+                        </span>
+                      </span>
+                    );
+                  })()
+                : null}
             </div>
           )}
           <Button

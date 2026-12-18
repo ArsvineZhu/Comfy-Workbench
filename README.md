@@ -2,7 +2,7 @@
 
 Comfy Workbench 是一套面向本地与 Google Colab 的 ComfyUI 统一桌面工作台与 Agent-Native 命令行控制面。界面包含五大工作区（**Studio** 三层继承提示词编排、155k 双语词典查词与 Lint、实时光学揭示预览舞台与工作流检查器；**Runs** 运行历史、阶段对比与节点级错误回溯；**Vision** 视觉分析与水印审核；**LoRA** SDXL LoRA / LoCon 训练工程；**Compute** 本机与 Colab 算力运维），并随附双生产人像工作流与无头 Prompt IDE 推理节点。
 
-Windows、Linux 与 macOS 共用同一份 [manifest.toml](manifest.toml)，统一记录 ComfyUI 0.47.3 提交、依赖节点、工作流、37 个模型（总计 32.05 GiB，核心组 14.63 GiB）及其 SHA-256 校验信息。完整架构规格见 [docs/architecture.md](docs/architecture.md) 与自动生成的 [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md)。
+Windows、Linux 与 macOS 共用同一份 [manifest.toml](manifest.toml)，统一记录 ComfyUI 0.49.2 提交、依赖节点、工作流、37 个模型（总计 32.05 GiB，核心组 14.63 GiB）及其 SHA-256 校验信息。完整架构规格见 [docs/architecture.md](docs/architecture.md) 与自动生成的 [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md)。
 
 ## 架构概览
 

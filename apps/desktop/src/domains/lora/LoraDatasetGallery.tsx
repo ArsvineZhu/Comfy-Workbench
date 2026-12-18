@@ -136,7 +136,7 @@ export function LoraDatasetGallery({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.txt"
               multiple
               className="hidden"
               onChange={(e) => {

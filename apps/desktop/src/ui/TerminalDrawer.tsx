@@ -261,12 +261,12 @@ export function TerminalDrawer({
         className="terminal-tray__resize-handle"
       />
 
-      <div className="flex h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="terminal-tray__header">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
           <span className="shrink-0 text-xs font-semibold">{t("terminal.title")}</span>
           {jobOptions.length > 0 ? (
-            <div className="w-60 min-w-0">
+            <div className="min-w-[10.5rem] max-w-[14rem] flex-1">
               <Select value={activeJobId} onValueChange={handleSelectJob}>
                 <SelectTrigger aria-label={t("terminal.selectJob")} className="h-7 text-[11px]">
                   <SelectValue placeholder={t("terminal.selectJob")} />
@@ -322,10 +322,12 @@ export function TerminalDrawer({
               </Select>
             </div>
           ) : null}
-          {currentJob ? <JobStatusBadge status={currentJob.status} /> : null}
+          {currentJob && !isActiveJobStatus(currentJob.status) ? (
+            <JobStatusBadge status={currentJob.status} />
+          ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <ActionTip text={followOutput ? t("terminal.followOn") : t("terminal.followPaused")}>
             <Button
               size="sm"

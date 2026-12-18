@@ -154,6 +154,7 @@ export function useStudioGeneration(options: {
   activeSubIdRef.current = activeSubmissionId;
   const activeBatchIdRef = useRef<string | null>(null);
   activeBatchIdRef.current = activeBatchId;
+  const liveJobIdRef = useRef<string | null>(null);
 
   const workflowsQuery = useOpQuery("workflows.list", {});
   const mediaModelsQuery = useOpQuery("assets.studioMedia.models", {});
@@ -299,6 +300,7 @@ export function useStudioGeneration(options: {
         if (!isRunJob) return;
         const resId = job.resource?.id ?? "";
         const matchesActive =
+          (liveJobIdRef.current !== null && job.id === liveJobIdRef.current) ||
           (activeSubIdRef.current !== null && resId === activeSubIdRef.current) ||
           (activeBatchIdRef.current !== null && resId === activeBatchIdRef.current) ||
           (activeSubIdRef.current === null &&
@@ -311,20 +313,31 @@ export function useStudioGeneration(options: {
           job.status === "failed" ||
           job.status === "cancelled" ||
           job.status === "interrupted";
+        liveJobIdRef.current = isTerminal ? null : job.id;
         const nodeFail =
           isTerminal && job.status === "failed" ? extractJobNodeFailure(job, null) : null;
         const clearActiveBatch = Boolean(
           isTerminal && activeBatchIdRef.current && resId === activeBatchIdRef.current,
         );
+        const clearActiveRun = Boolean(
+          isTerminal &&
+          ((activeSubIdRef.current !== null && resId === activeSubIdRef.current) ||
+            (activeSubIdRef.current === null && !activeBatchIdRef.current)),
+        );
 
         setExecution((prev) => ({
           ...prev,
           liveJob: job,
-          ...(job.progress ? { liveProgress: job.progress } : {}),
-          ...(job.progress?.previewSha ? { livePreviewSha: job.progress.previewSha } : {}),
+          ...(job.progress && !isTerminal ? { liveProgress: job.progress } : {}),
+          ...(job.progress?.previewSha && !isTerminal
+            ? { livePreviewSha: job.progress.previewSha }
+            : {}),
           ...(nodeFail ? { lastNodeFailure: nodeFail } : {}),
           ...(clearActiveBatch
             ? { activeBatchId: null, liveProgress: null, livePreviewSha: null }
+            : {}),
+          ...(clearActiveRun
+            ? { activeSubmissionId: null, liveProgress: null, livePreviewSha: null }
             : {}),
         }));
 
@@ -332,10 +345,10 @@ export function useStudioGeneration(options: {
           if (job.status === "failed" && job.error?.message) {
             onNotifyRef.current(job.error.message, "error");
           }
-          if (resId && resId.startsWith("run")) {
-            void fetchAndApplyRunSnapshot(resId, job);
-          } else if (activeSubIdRef.current) {
-            void fetchAndApplyRunSnapshot(activeSubIdRef.current, job);
+          const targetSubId =
+            job.resource?.kind === "run" && resId ? resId : activeSubIdRef.current;
+          if (targetSubId) {
+            void fetchAndApplyRunSnapshot(targetSubId, job);
           }
         }
         return;
@@ -354,6 +367,7 @@ export function useStudioGeneration(options: {
       onNotifyRef.current(workflowMissingMessage, "error");
       return null;
     }
+    liveJobIdRef.current = null;
     setExecution((prev) => ({
       ...prev,
       submitting: true,
@@ -409,13 +423,19 @@ export function useStudioGeneration(options: {
         inputAssets,
         ...(explicitSeed !== undefined ? { seed: explicitSeed } : {}),
       });
+      activeSubIdRef.current = run.submissionId;
+      const isTerminalRun =
+        run.state === "succeeded" || run.state === "failed" || run.state === "cancelled";
       setExecution((prev) => ({
         ...prev,
-        activeSubmissionId: run.submissionId,
+        activeSubmissionId: isTerminalRun ? null : run.submissionId,
         latestRun: run,
+        ...(isTerminalRun ? { liveProgress: null, livePreviewSha: null } : {}),
       }));
+      void fetchAndApplyRunSnapshot(run.submissionId);
       return run;
     } catch (err) {
+      setExecution((prev) => ({ ...prev, liveProgress: null, livePreviewSha: null }));
       onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
       return null;
     } finally {
@@ -429,6 +449,7 @@ export function useStudioGeneration(options: {
     compiled.positive,
     controls,
     effectiveWorkflowName,
+    fetchAndApplyRunSnapshot,
     pinnedSeed,
     preset,
     randomSeed,

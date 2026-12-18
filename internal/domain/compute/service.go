@@ -385,15 +385,17 @@ func (s *Service) LocalStart(ctx context.Context, _ auth.Access, in contract.Com
 		port = prefs.Local.Port
 	}
 	proc, err := colab.StartLocalComfy(context.Background(), colab.LocalComfySpec{
-		PythonPath:  pyPath,
-		MainPath:    mainPath,
-		WorkDir:     workDir,
-		Host:        host,
-		Port:        port,
-		ExtraArgs:   in.ExtraArgs,
-		Env:         in.Env,
-		CancelGrace: s.cfg.Tuning().Compute.CancelGrace,
-		StderrLimit: tun.Process.StderrRing << 10,
+		PythonPath:     pyPath,
+		MainPath:       mainPath,
+		WorkDir:        workDir,
+		Host:           host,
+		Port:           port,
+		ExtraArgs:      in.ExtraArgs,
+		Env:            in.Env,
+		CancelGrace:    s.cfg.Tuning().Compute.CancelGrace,
+		StartupTimeout: s.cfg.Tuning().Compute.Tunnel.StartupTimeout,
+		ProbeTimeout:   s.cfg.Tuning().Compute.ProbeTimeout,
+		StderrLimit:    tun.Process.StderrRing << 10,
 	})
 	if err != nil {
 		return contract.ComputeInstanceView{}, err

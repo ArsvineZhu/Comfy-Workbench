@@ -85,6 +85,32 @@ export function formatProvenanceLayer(layer: string, t: Translate): string {
   }
 }
 
+export function formatTokenSourceLabel(rawSource: string, t: Translate): string {
+  switch (rawSource.trim()) {
+    case "shared.triggers":
+    case "triggers":
+      return t("studio.triggerWords");
+    case "shared.style":
+    case "style":
+      return t("studio.collectionStyle");
+    case "shared.character":
+    case "character":
+      return t("studio.characterTraits");
+    case "shared.wardrobe":
+    case "wardrobe":
+      return t("studio.defaultWardrobe");
+    case "shared.negative":
+    case "negative":
+      return t("studio.collectionNegative");
+    case "scene.wardrobe":
+      return t("studio.wardrobeLayer");
+    case "scene.negative":
+      return t("studio.sceneNegativeSource");
+    default:
+      return rawSource;
+  }
+}
+
 export function formatDiagnosticDescription(
   diag: LintDiagnostic,
   rulesById: ReadonlyMap<string, LintRule>,

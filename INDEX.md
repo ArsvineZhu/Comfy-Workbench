@@ -6,7 +6,7 @@ Comfy Workbench 采用 **Go 模块化单体内核 + Wails v3 / React 19 单一�
 
 - [go.mod](go.mod)、[pnpm-workspace.yaml](pnpm-workspace.yaml) & [pyproject.toml](pyproject.toml) — Go、TypeScript/pnpm 与 Python/uv 三端工作区清单。
 - [justfile](justfile) — 跨平台开发与验收任务入口（`just check`、`just verify`、`just verify-final`、`just contracts-update`、`just go`、`just desktop`、`just py`、`just loc`、`just portable`）。
-- [manifest.toml](manifest.toml) — ComfyUI 0.47.3 提交钉住、远端依赖节点与内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型清单（总计 32.05 GiB，核心组 14.63 GiB / 22 个模型）、视觉 ONNX 模型校验与 `[sync.bundled_nodes]` 同步规则。
+- [manifest.toml](manifest.toml) — ComfyUI 0.49.2 提交钉住、远端依赖节点与内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型清单（总计 32.05 GiB，核心组 14.63 GiB / 22 个模型）、视觉 ONNX 模型校验与 `[sync.bundled_nodes]` 同步规则。
 - [config/registry.toml](config/registry.toml) — 所有配置项、边界、阈值、超时与重载语义的单一真相源（由 `tools/configgen` 生成强类型 Go 访问器并通过 `config.*` 操作驱动前端设置面板）。
 - [local.toml.example](local.toml.example) — 宿主机本机配置模板（Git 忽略的 `local.toml` 从此复制）。
 - [bootstrap.cmd](bootstrap.cmd) / [bootstrap.sh](bootstrap.sh)、[start.cmd](start.cmd) / [start.sh](start.sh)、[studio.cmd](studio.cmd) / [studio.sh](studio.sh) — ≤25 行的薄启动脚本，统一转发至 [scripts/launch.py](scripts/launch.py)。

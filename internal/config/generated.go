@@ -64,12 +64,18 @@ type PreferencesCompute struct {
 	DefaultStageExtras     []string
 	DefaultStageDriveLoras bool
 	Local                  PreferencesComputeLocal
+	Colab                  PreferencesComputeColab
 	Stager                 PreferencesComputeStager
 }
 
 type PreferencesComputeLocal struct {
 	Host string
 	Port int
+}
+
+type PreferencesComputeColab struct {
+	GpuRetryAttempts int
+	GpuRetryDelay    time.Duration
 }
 
 type PreferencesComputeStager struct {
@@ -200,12 +206,10 @@ type TuningCompute struct {
 }
 
 type TuningComputeColab struct {
-	GpuRetryAttempts int
-	GpuRetryDelay    time.Duration
-	AssignTimeout    time.Duration
-	QueryTimeout     time.Duration
-	MinFreeVramMib   int
-	UploadPartBytes  int64
+	AssignTimeout   time.Duration
+	QueryTimeout    time.Duration
+	MinFreeVramMib  int
+	UploadPartBytes int64
 }
 
 type TuningComputeStager struct {
@@ -460,6 +464,10 @@ func DefaultPreferences() *Preferences {
 				Host: "127.0.0.1",
 				Port: 8188,
 			},
+			Colab: PreferencesComputeColab{
+				GpuRetryAttempts: 12,
+				GpuRetryDelay:    time.Duration(5000000000),
+			},
 			Stager: PreferencesComputeStager{
 				FreeReserveBytes: int64(8589934592),
 			},
@@ -540,12 +548,10 @@ func DefaultTuning() *Tuning {
 		},
 		Compute: TuningCompute{
 			Colab: TuningComputeColab{
-				GpuRetryAttempts: 3,
-				GpuRetryDelay:    time.Duration(5000000000),
-				AssignTimeout:    time.Duration(180000000000),
-				QueryTimeout:     time.Duration(20000000000),
-				MinFreeVramMib:   18000,
-				UploadPartBytes:  int64(4194304),
+				AssignTimeout:   time.Duration(180000000000),
+				QueryTimeout:    time.Duration(20000000000),
+				MinFreeVramMib:  18000,
+				UploadPartBytes: int64(4194304),
 			},
 			Stager: TuningComputeStager{
 				DirectThresholdBytes: int64(524288000),
@@ -1124,24 +1130,28 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 		{
 			Key:      "compute.colab.gpuRetryAttempts",
 			Kind:     contract.KindInt,
-			Default:  3,
+			Default:  12,
 			Min:      floatPtr(0.0),
-			Max:      floatPtr(32.0),
+			Max:      floatPtr(200.0),
 			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
+			Presets:  []float64{3.0, 12.0, 30.0, 60.0},
+			Carrier:  contract.CarrierPreferences,
+			Audience: contract.AudienceOwner,
 			Effect:   contract.EffectNextOperation,
+			Surface:  "compute.routing",
+			Widget:   contract.WidgetPreset,
 			Impact:   "Maximum retries when acquiring a remote Colab GPU runtime.",
 		},
 		{
 			Key:      "compute.colab.gpuRetryDelay",
 			Kind:     contract.KindDuration,
 			Default:  "5s",
-			Min:      floatPtr(0.5),
-			Max:      floatPtr(300.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
+			Min:      floatPtr(1.0),
+			Max:      floatPtr(120.0),
+			Carrier:  contract.CarrierPreferences,
+			Audience: contract.AudienceOwner,
 			Effect:   contract.EffectNextOperation,
+			Surface:  "compute.routing",
 			Impact:   "Backoff delay between remote GPU allocation attempts.",
 		},
 		{
@@ -2417,6 +2427,17 @@ func applyPreferenceValue(p *Preferences, key string, val any) {
 		p.Compute.Local.Host = val.(string)
 	case "compute.local.port":
 		p.Compute.Local.Port = val.(int)
+	case "compute.colab.gpuRetryAttempts":
+		p.Compute.Colab.GpuRetryAttempts = val.(int)
+	case "compute.colab.gpuRetryDelay":
+		var d time.Duration
+		switch dv := val.(type) {
+		case time.Duration:
+			d = dv
+		case string:
+			d, _ = time.ParseDuration(dv)
+		}
+		p.Compute.Colab.GpuRetryDelay = d
 	case "compute.stager.freeReserveBytes":
 		p.Compute.Stager.FreeReserveBytes = val.(int64)
 	case "vision.nsfw.explicitThreshold":
@@ -2537,17 +2558,6 @@ func applyTuningValue(t *Tuning, key string, val any) {
 		t.Studio.Preview.HueFamilies = val.(int)
 	case "studio.preview.maxColors":
 		t.Studio.Preview.MaxColors = val.(int)
-	case "compute.colab.gpuRetryAttempts":
-		t.Compute.Colab.GpuRetryAttempts = val.(int)
-	case "compute.colab.gpuRetryDelay":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		t.Compute.Colab.GpuRetryDelay = d
 	case "compute.colab.assignTimeout":
 		var d time.Duration
 		switch dv := val.(type) {

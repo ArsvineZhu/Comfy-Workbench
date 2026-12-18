@@ -256,6 +256,7 @@ export function cloneSceneWithFreshIds(scene: PromptScene, nextTitle: string): P
     })),
     override: {
       wardrobeMode: scene.override.wardrobeMode,
+      ...(scene.override.wardrobeDisabled ? { wardrobeDisabled: true } : {}),
       wardrobeTokens: cloneTokensWithFreshIds(scene.override.wardrobeTokens),
       suppressedTokenIds: [...scene.override.suppressedTokenIds],
     },
@@ -648,10 +649,7 @@ export function applySceneTagGroupsToCollection(
         wardrobeClean.length > 0
           ? {
               ...updated.override,
-              wardrobeMode:
-                updated.override.wardrobeMode === "inherit"
-                  ? "patch"
-                  : updated.override.wardrobeMode,
+              wardrobeDisabled: false,
               wardrobeTokens: appendUniqueTagTokens(updated.override.wardrobeTokens, wardrobeClean),
             }
           : updated.override,

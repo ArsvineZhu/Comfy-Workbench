@@ -1,6 +1,7 @@
 package colab
 
 import (
+	"cmp"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	"comfy-workbench/internal/external"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,15 +18,17 @@ import (
 )
 
 type LocalComfySpec struct {
-	PythonPath  string
-	MainPath    string
-	WorkDir     string
-	Host        string
-	Port        int
-	ExtraArgs   []string
-	Env         []string
-	CancelGrace time.Duration
-	StderrLimit int
+	PythonPath     string
+	MainPath       string
+	WorkDir        string
+	Host           string
+	Port           int
+	ExtraArgs      []string
+	Env            []string
+	CancelGrace    time.Duration
+	StartupTimeout time.Duration
+	ProbeTimeout   time.Duration
+	StderrLimit    int
 }
 
 type LocalComfy struct {
@@ -36,23 +40,12 @@ type LocalComfy struct {
 }
 
 func ensureUTF8PythonEnv(base []string) []string {
-	out := make([]string, 0, len(base)+2)
-	hasUTF8 := false
-	hasIOEnc := false
-	for _, entry := range base {
-		upper := strings.ToUpper(entry)
-		if strings.HasPrefix(upper, "PYTHONUTF8=") {
-			hasUTF8 = true
-		}
-		if strings.HasPrefix(upper, "PYTHONIOENCODING=") {
-			hasIOEnc = true
-		}
-		out = append(out, entry)
-	}
-	if !hasUTF8 {
+	out := append([]string(nil), base...)
+	joined := "\n" + strings.ToUpper(strings.Join(base, "\n"))
+	if !strings.Contains(joined, "\nPYTHONUTF8=") {
 		out = append(out, "PYTHONUTF8=1")
 	}
-	if !hasIOEnc {
+	if !strings.Contains(joined, "\nPYTHONIOENCODING=") {
 		out = append(out, "PYTHONIOENCODING=utf-8")
 	}
 	return out
@@ -62,29 +55,43 @@ func StartLocalComfy(ctx context.Context, spec LocalComfySpec) (*LocalComfy, err
 	if strings.TrimSpace(spec.PythonPath) == "" || strings.TrimSpace(spec.MainPath) == "" || spec.Port <= 0 {
 		return nil, diag.NewFault(contract.ErrValidation, "local ComfyUI start requires pythonPath, mainPath, and positive port", nil)
 	}
-	host := strings.TrimSpace(spec.Host)
-	if host == "" {
-		host = "127.0.0.1"
+	if st, err := os.Stat(spec.MainPath); err != nil || st.IsDir() {
+		return nil, diag.NewFault(contract.ErrNotFound, "local ComfyUI main.py not found", map[string]any{"mainPath": spec.MainPath})
 	}
+	host := cmp.Or(strings.TrimSpace(spec.Host), "127.0.0.1")
 	args := append([]string{spec.MainPath, "--listen", host, "--port", strconv.Itoa(spec.Port)}, spec.ExtraArgs...)
 	procCtx, cancel := context.WithCancel(ctx)
 	proc, err := external.StartProc(procCtx, external.ProcSpec{
-		Path:        spec.PythonPath,
-		Args:        args,
-		Dir:         spec.WorkDir,
-		Env:         ensureUTF8PythonEnv(spec.Env),
-		Grace:       spec.CancelGrace,
-		StderrLimit: spec.StderrLimit,
+		Path: spec.PythonPath, Args: args, Dir: spec.WorkDir,
+		Env: ensureUTF8PythonEnv(spec.Env), Grace: spec.CancelGrace, StderrLimit: spec.StderrLimit,
 	})
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	return &LocalComfy{
-		baseURL: fmt.Sprintf("http://%s:%d", host, spec.Port),
-		cancel:  cancel,
-		proc:    proc,
-	}, nil
+	baseURL := fmt.Sprintf("http://%s:%d", host, spec.Port)
+	prober := NewProber(ProberOptions{ProbeTimeout: cmp.Or(spec.ProbeTimeout, time.Second), ConnectTimeout: time.Second})
+	deadline := time.Now().Add(cmp.Or(spec.StartupTimeout, time.Second))
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for time.Now().Before(deadline) {
+		select {
+		case <-proc.Done():
+			cancel()
+			msg := "local ComfyUI exited during startup"
+			if tail := strings.TrimSpace(proc.Stderr()); tail != "" {
+				msg += ": " + tail
+			}
+			return nil, diag.NewFault(contract.ErrUpstream, msg, map[string]any{"pythonPath": spec.PythonPath, "mainPath": spec.MainPath})
+		case <-ctx.Done():
+			return &LocalComfy{baseURL: baseURL, cancel: cancel, proc: proc}, nil
+		case <-ticker.C:
+			if prober.ProbeComfyEndpoint(ctx, baseURL).Online {
+				return &LocalComfy{baseURL: baseURL, cancel: cancel, proc: proc}, nil
+			}
+		}
+	}
+	return &LocalComfy{baseURL: baseURL, cancel: cancel, proc: proc}, nil
 }
 
 func (l *LocalComfy) BaseURL() string { return l.baseURL }
